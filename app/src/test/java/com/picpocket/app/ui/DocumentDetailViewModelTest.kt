@@ -55,7 +55,7 @@ class DocumentDetailViewModelTest {
         repo.addPage(documentId, "content://page1.jpg")
         repo.addPage(documentId, "content://page2.jpg")
         val app = RuntimeEnvironment.getApplication() as Application
-        val store = DocumentStore(app)
+        val store = DocumentStore(app, coroutineRule.dispatcher)
         scannerManager = mockk(relaxed = true)
         activityBus = WorkflowActivityBus()
         folderWriter = FakeFolderWriter()

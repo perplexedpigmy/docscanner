@@ -3,6 +3,7 @@ package com.picpocket.app.data.store
 import androidx.test.core.app.ApplicationProvider
 import com.picpocket.app.data.model.PageKind
 import com.picpocket.app.util.MainCoroutineRule
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -27,7 +28,7 @@ class DocumentStoreVersionedTest {
 
     @Before
     fun setUp() {
-        store = DocumentStore(ApplicationProvider.getApplicationContext())
+        store = DocumentStore(ApplicationProvider.getApplicationContext(), Dispatchers.IO)
     }
 
     private fun documentDir(id: String): File {

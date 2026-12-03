@@ -33,6 +33,31 @@ def _adb(*args, timeout: int = 30) -> subprocess.CompletedProcess:
     return subprocess.run(["adb", *args], capture_output=True, text=True, timeout=timeout)
 
 
+def _snapshot_dir(avd: str, snapshot: str) -> Path:
+    return Path.home() / ".android" / "avd" / f"{avd}.avd" / "snapshots" / snapshot
+
+
+def _assert_snapshot_ready(avd: str, snapshot: str) -> None:
+    """Refuse to boot when the named snapshot has no RAM image.
+
+    Without this check the emulator silently cold-boots from an old base
+    userdata (no Nextcloud app/account), and every SAF hint times out 15
+    minutes later.
+    """
+    snap = _snapshot_dir(avd, snapshot)
+    ram = snap / "ram.bin"
+    if ram.is_file() and ram.stat().st_size > 100 * 1024 * 1024:
+        return
+    port = next((d["port"] for d in DEVICES if d["avd"] == avd), "5554")
+    port_arg = "" if port == "5554" else f" --port {port}"
+    raise RuntimeError(
+        f"Snapshot '{snapshot}' for {avd} is missing or incomplete ({snap}). "
+        f"Refusing to cold-boot from a stale base image.\n"
+        f"Re-bake it: python sync-tests/scripts/create_snapshot.py "
+        f"--avd {avd}{port_arg}"
+    )
+
+
 def _list_emulators() -> list[str]:
     result = _adb("devices", timeout=10)
     serials = []
@@ -86,6 +111,7 @@ def boot(avd: str, port: str, snapshot: str = SNAPSHOT) -> str:
     """Boot a single AVD from its snapshot, return its serial."""
     emulator = _emulator_binary()
     serial = f"emulator-{port}"
+    _assert_snapshot_ready(avd, snapshot)
 
     print(f"Booting {avd} (serial {serial}) from snapshot {snapshot}...")
     subprocess.Popen(
@@ -123,6 +149,10 @@ def _logs_dir() -> Path:
 
 def boot_devices() -> list[str]:
     """Kill any running emulator, boot all DEVICES in parallel, return serials."""
+    # Validate every snapshot BEFORE killing anything, so a stale AVD does not
+    # cost the running emulators their state.
+    for device in DEVICES:
+        _assert_snapshot_ready(device["avd"], SNAPSHOT)
     kill_all_emulators()
 
     # Launch every emulator process first, then wait on each boot. Starting
@@ -196,8 +226,12 @@ def boot_from_snapshot() -> str:
             raise RuntimeError(
                 f"Unknown EMULATOR_SERIAL {serial!r}; pool={sorted(AVD_BY_SERIAL)}"
             )
+        # Validate before killing: a broken snapshot must not destroy the
+        # emulator that is already running.
+        _assert_snapshot_ready(device["avd"], SNAPSHOT)
         _kill_serial(serial)
         return boot(device["avd"], device["port"])
+    _assert_snapshot_ready(DEVICES[0]["avd"], SNAPSHOT)
     kill_all_emulators()
     return boot(DEVICES[0]["avd"], DEVICES[0]["port"])
 

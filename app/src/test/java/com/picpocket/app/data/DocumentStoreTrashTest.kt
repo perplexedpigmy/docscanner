@@ -3,6 +3,7 @@ package com.picpocket.app.data
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.picpocket.app.data.store.DocumentStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,7 +18,7 @@ import java.io.File
 class DocumentStoreTrashTest {
 
     private val app: Application = ApplicationProvider.getApplicationContext()
-    private val store = DocumentStore(app)
+    private val store = DocumentStore(app, Dispatchers.IO)
 
     @Before
     fun setUp() {

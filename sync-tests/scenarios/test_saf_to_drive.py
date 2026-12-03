@@ -1,14 +1,34 @@
+import json
 import logging
 import time
+from pathlib import Path
 
 import pytest
 
-from devices.pdf_utils import generate_and_push
+from devices.pdf_utils import generate_and_push, generate_image_and_push
+from devices.tracing import sync_with_false_mutex_retry
 from devices.ui import worker_root_folder
 from infra import nextcloud as nc
 from scenarios._integrity import assert_drive_verified
 
 logger = logging.getLogger(__name__)
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+APK_PATH = PROJECT_ROOT / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
+NEXTCLOUD_ROOT_URI = "content://org.nextcloud.documents/"
+
+
+def _nextcloud_root_uri(emu_a) -> str:
+    raw = emu_a.adb.shell(
+        "run-as com.picpocket.app cat files/drive_index.json 2>/dev/null || true",
+        timeout=5,
+    )
+    if not raw:
+        return ""
+    try:
+        return json.loads(raw).get("rootTreeUri", "")
+    except json.JSONDecodeError:
+        return ""
 
 
 def _adb_tap(text, emu_a, timeout=10):
@@ -56,25 +76,30 @@ class TestSafToDrive:
         emu_a.import_pdf("saf-test.pdf")
         time.sleep(3)
 
-        self._trigger_sync(emu_a)
-        watcher_a.wait_for_sync()
+        sync_with_false_mutex_retry(emu_a, watcher_a)
 
         self._assert_verified_completion(oracle, emu_a)
 
     def test_large_file_through_chain(self, emu_a, watcher_a, oracle):
-        generate_and_push(emu_a.adb, "saf-large", pages=50)
+        # Image-only: the app rasterizes each page, so "large" really moves a
+        # per-page payload instead of one tiny native text PDF.
+        generate_image_and_push(emu_a.adb, "saf-large", pages=50)
         self._select_picpockettest_folder(emu_a, timeout=90)
         self._toggle_sync_on(emu_a)
 
         emu_a.import_pdf("saf-large.pdf")
         time.sleep(3)
 
-        self._trigger_sync(emu_a)
-        watcher_a.wait_for_sync(timeout=300)
+        sync_with_false_mutex_retry(emu_a, watcher_a, timeout=300)
 
         self._assert_verified_completion(oracle, emu_a, drive_timeout=300)
 
     def test_after_reinstall(self, emu_a, watcher_a, oracle):
+        # install -r keeps app data, so this verifies the persisted SAF grant
+        # still works after the APK is replaced (the setup cache skips it).
+        emu_a.adb.exec("install", "-r", str(APK_PATH), timeout=120)
+        time.sleep(2)
+
         generate_and_push(emu_a.adb, "saf-reinstall", pages=1)
         self._select_picpockettest_folder(emu_a)
         self._toggle_sync_on(emu_a)
@@ -82,8 +107,7 @@ class TestSafToDrive:
         emu_a.import_pdf("saf-reinstall.pdf")
         time.sleep(3)
 
-        self._trigger_sync(emu_a)
-        watcher_a.wait_for_sync()
+        sync_with_false_mutex_retry(emu_a, watcher_a)
 
         self._assert_verified_completion(oracle, emu_a)
 
@@ -163,6 +187,7 @@ class TestSafToDrive:
         if not connect_btn.wait(timeout=5.0):
             logger.info("Sync already configured on %s — skipping folder selection", emu_a.serial)
             emu_a.d.press("back")
+            self._assert_nextcloud_root(emu_a)
             return
         time.sleep(1)
         connect_btn = emu_a.d(text="Select Folder")
@@ -177,6 +202,28 @@ class TestSafToDrive:
             allow_btn.click()
             time.sleep(2)
         logger.info("SAF: PicPocketTest selected on %s", emu_a.serial)
+        self._assert_nextcloud_root(emu_a)
+
+    def _assert_nextcloud_root(self, emu_a):
+        """Fail fast when the saved folder is not the Nextcloud SAF provider.
+
+        A stale emulator snapshot without the Nextcloud app/account makes the
+        DocumentsUI picker fall back to the device's local storage. The sync
+        then "succeeds" against /sdcard, silently skipping the WebDAV/rclone
+        chain this tier exists to test.
+        """
+        deadline = time.time() + 10
+        tree = ""
+        while time.time() < deadline:
+            tree = _nextcloud_root_uri(emu_a)
+            if tree.startswith(NEXTCLOUD_ROOT_URI):
+                return
+            time.sleep(0.5)
+        assert tree.startswith(NEXTCLOUD_ROOT_URI), (
+            f"Sync folder is {tree or '<missing>'!r}, not the Nextcloud SAF "
+            f"provider ({NEXTCLOUD_ROOT_URI}). The emulator snapshot is missing "
+            f"the Nextcloud app/account; re-bake it with create_snapshot.py."
+        )
 
     def _toggle_sync_on(self, emu_a):
         # When sync is already configured (the chain tests keep the selection),
@@ -215,27 +262,3 @@ class TestSafToDrive:
                     logger.warning("Toggle tap raced on %s: %s", emu_a.serial, e)
             time.sleep(0.5)
         logger.warning("Could not confirm sync toggle ON on %s", emu_a.serial)
-
-    def _trigger_sync(self, emu_a):
-        emu_a._go_home(timeout=5.0)
-        emu_a.open_settings()
-        _adb_tap("Sync", emu_a, timeout=3)
-        time.sleep(1)
-        sync_toggle = emu_a.d(description="Toggle sync")
-        if sync_toggle.wait(timeout=3.0):
-            hint = emu_a.d(text="Enable sync to start syncing")
-            if hint.exists:
-                sync_toggle.click()
-                time.sleep(2)
-                if not hint.exists:
-                    logger.info("Sync toggled ON on %s", emu_a.serial)
-                else:
-                    logger.warning("Sync toggle click did not dismiss hint on %s", emu_a.serial)
-        sync_screen_texts = [tv.get_text() for tv in emu_a.d(className="android.widget.TextView") if tv.get_text()]
-        logger.info("Sync screen texts on %s: %s", emu_a.serial, sync_screen_texts)
-        ok = _adb_tap("Sync Now", emu_a, timeout=5)
-        if ok:
-            time.sleep(2)
-            logger.info("Sync Now tapped (adb) on %s", emu_a.serial)
-        else:
-            logger.warning("Sync Now button not found on %s", emu_a.serial)

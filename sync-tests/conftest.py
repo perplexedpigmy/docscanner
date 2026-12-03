@@ -31,7 +31,19 @@ def _dump_failure_diagnostics() -> None:
     logcat and the session teardown stops the container, so capture both at
     the moment the test fails.
     """
-    for serial in _SERIALS:
+    # Only dump devices that are actually online: `adb -s emulator-5556` on an
+    # absent device blocks for the full timeout and delays every failure dump.
+    online: set[str] = set()
+    try:
+        devices_out = subprocess.run(
+            ["adb", "devices"], capture_output=True, text=True, timeout=10,
+        ).stdout or ""
+        for line in devices_out.splitlines()[1:]:
+            if "\tdevice" in line:
+                online.add(line.split("\t")[0])
+    except Exception as e:  # noqa: BLE001 - diagnostics must never fail the run
+        logger.warning("adb devices failed while collecting diagnostics: %s", e)
+    for serial in [s for s in _SERIALS if s in online]:
         try:
             out = subprocess.run(
                 ["adb", "-s", serial, "logcat", "-d"],
@@ -300,6 +312,11 @@ def _disable_play_updates(device: AdbDevice):
     logger.info("Play Store disabled on %s", device.serial)
 
 
+def _nextcloud_installed(device: AdbDevice) -> bool:
+    out = device.shell("pm list packages com.nextcloud.client 2>/dev/null || true")
+    return "com.nextcloud.client" in out
+
+
 def _account_exists(device: AdbDevice) -> bool:
     """Check if a Nextcloud account exists on the device."""
     out = device.shell("dumpsys account 2>/dev/null | grep 'type=nextcloud' || true")
@@ -307,18 +324,30 @@ def _account_exists(device: AdbDevice) -> bool:
 
 
 def _verify_nextcloud_account(device: AdbDevice):
-    """Verify the snapshot-baked Nextcloud account is present.
+    """Fail fast unless the snapshot-baked Nextcloud app + account are present.
 
-    The sync_test_ready snapshot bakes in a working Nextcloud account. The
-    SAF DocumentsProvider uses it as-is, so it must NOT be cleared or
-    re-created here — pm clear + deep-link re-auth was found to break the
-    provider (empty root listing). The account is only validated, never
-    modified.
+    Every SAF/scenario test goes through the Nextcloud DocumentsProvider. If
+    the app or account is missing, the picker silently falls back to local
+    storage and the tier tests nothing while failing 15 minutes later. The
+    account must NOT be cleared or re-created here — pm clear + deep-link
+    re-auth was found to break the provider (empty root listing).
     """
+    if not _nextcloud_installed(device):
+        raise RuntimeError(
+            f"Nextcloud client is not installed on {device.serial}. "
+            f"The booted emulator is not the baked sync_test_ready snapshot "
+            f"(or that snapshot is incomplete). Re-bake it:\n"
+            f"  python sync-tests/scripts/create_snapshot.py "
+            + ("--avd testPixel7b --port 5556" if device.serial == "emulator-5556"
+               else "--avd testPixel7")
+        )
     if _account_exists(device):
         logger.info("Nextcloud account present on %s (snapshot, no re-auth)", device.serial)
     else:
-        logger.error("Nextcloud account NOT found on %s — snapshot may be stale", device.serial)
+        raise RuntimeError(
+            f"Nextcloud account NOT found on {device.serial}. "
+            f"Re-bake the sync_test_ready snapshot with create_snapshot.py."
+        )
 
 
 @pytest.fixture
@@ -524,7 +553,11 @@ def _ensure_apk(device: AdbDevice):
     # Skip the (expensive, ~90 MB) reinstall when the APK is unchanged since
     # the last install on THIS device. The marker files live in tmp/, which is
     # git-ignored, so the cache is per-session/per-machine only.
-    if _apk_hash_file(device).exists() and _apk_hash_file(device).read_text().strip() == _apk_hash():
+    if (
+        _apk_hash_file(device).exists()
+        and _apk_hash_file(device).read_text().strip() == _apk_hash()
+        and device.is_installed()
+    ):
         logger.info("APK unchanged on %s — skipping reinstall", device.serial)
         return
     device.install_apk(APK_PATH)

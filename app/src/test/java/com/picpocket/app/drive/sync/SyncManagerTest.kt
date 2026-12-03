@@ -16,8 +16,15 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -431,5 +438,36 @@ class SyncManagerTest {
 
         coVerify { retryHandler.onFailure() }
         assertTrue(syncManager.syncState.value is SyncState.Error)
+    }
+
+    @Test
+    fun `cancelled sync releases the mutex and clears isSyncing`() = runBlocking {
+        coEvery { documentStore.listDocuments() } returns Result.success(emptyList())
+        coEvery { downloadEngine.listRemoteDocuments(any()) } returns emptyList()
+
+        val releaseStarted = CompletableDeferred<Unit>()
+        val releaseGate = CompletableDeferred<Unit>()
+        coEvery { syncMutex.release() } coAnswers {
+            releaseStarted.complete(Unit)
+            releaseGate.await()
+        }
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val job = scope.launch { syncManager.performSync() }
+        releaseStarted.await()
+
+        // Destroying the screen's ViewModel cancels the sync while the
+        // suspending SAF lock release is still running.
+        job.cancel()
+        releaseGate.complete(Unit)
+        job.join()
+
+        // The release must finish and isSyncing must be clear, or every later
+        // sync is rejected with "performSync: already syncing".
+        coEvery { syncMutex.release() } returns Unit
+        syncManager.performSync()
+
+        coVerify(exactly = 2) { syncMutex.acquire() }
+        scope.cancel()
     }
 }

@@ -4,6 +4,7 @@ import android.app.Application
 import com.picpocket.app.data.store.DocumentStore
 import com.picpocket.app.util.TestBitmapFactory
 import com.picpocket.app.util.MainCoroutineRule
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -31,7 +32,9 @@ class OcrManagerTest {
     @Before
     fun setUp() = runTest(coroutineRule.dispatcher) {
         val app = RuntimeEnvironment.getApplication() as Application
-        store = DocumentStore(app)
+        // This class awaits runOcr() directly, so real IO is safe; using the
+        // test dispatcher here would starve the metadataChanged collector.
+        store = DocumentStore(app, Dispatchers.IO)
         documentId = store.createDocument("Ocr Doc").getOrThrow().id
         ocrManager = OcrManager(FakeOcrEngine(), store)
     }

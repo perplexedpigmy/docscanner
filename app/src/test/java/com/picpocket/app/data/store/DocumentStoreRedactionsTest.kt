@@ -3,6 +3,7 @@ package com.picpocket.app.data.store
 import androidx.test.core.app.ApplicationProvider
 import com.picpocket.app.data.model.RedactionRect
 import com.picpocket.app.util.MainCoroutineRule
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -24,7 +25,7 @@ class DocumentStoreRedactionsTest {
 
     @Before
     fun setUp() {
-        store = DocumentStore(ApplicationProvider.getApplicationContext())
+        store = DocumentStore(ApplicationProvider.getApplicationContext(), Dispatchers.IO)
     }
 
     private val rect = RedactionRect(0.1f, 0.2f, 0.3f, 0.4f)

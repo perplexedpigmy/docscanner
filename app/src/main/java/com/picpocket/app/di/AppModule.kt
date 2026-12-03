@@ -24,6 +24,8 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import javax.inject.Qualifier
 import javax.inject.Singleton
 
@@ -34,6 +36,11 @@ annotation class ImageOnlyPdf
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
 annotation class SearchablePdf
+
+/** IO dispatcher used by storage classes; tests replace it with their test dispatcher. */
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class IoDispatcher
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -54,6 +61,10 @@ object AppModule {
     @Provides
     @Singleton
     fun provideNetworkMonitor(impl: AndroidNetworkMonitor): NetworkMonitor = impl
+
+    @Provides
+    @IoDispatcher
+    fun provideIoDispatcher(): CoroutineDispatcher = Dispatchers.IO
 
     @Provides
     fun provideTagDao(database: PicPocketDatabase): TagDao = database.tagDao()

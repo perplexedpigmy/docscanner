@@ -50,7 +50,7 @@ class ScannerViewModelTest {
     fun setUp() {
         repo = FakeDocumentRepository()
         val app = RuntimeEnvironment.getApplication() as Application
-        ocrManager = OcrManager(FakeOcrEngine(), DocumentStore(app))
+        ocrManager = OcrManager(FakeOcrEngine(), DocumentStore(app, coroutineRule.dispatcher))
         val pipeline = FilterPipeline(
             GrayscaleFilter(), ContrastFilter(), BrightnessFilter(),
             SharpenFilter(), BinarizeFilter(),

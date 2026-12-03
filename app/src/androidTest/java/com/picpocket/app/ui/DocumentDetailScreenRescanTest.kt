@@ -21,6 +21,7 @@ import com.picpocket.app.domain.storage.FakeFolderWriter
 import com.picpocket.app.ui.screens.detail.DocumentDetailScreen
 import com.picpocket.app.ui.screens.detail.DocumentDetailViewModel
 import com.picpocket.app.util.TestBitmapFactory
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -36,7 +37,7 @@ class DocumentDetailScreenRescanTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     private val app: Application = ApplicationProvider.getApplicationContext()
-    private val store = DocumentStore(app)
+    private val store = DocumentStore(app, Dispatchers.IO)
     private val repo = FakeDocumentRepository()
 
     private fun waitForHierarchy(timeoutMillis: Long = 10_000) {

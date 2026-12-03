@@ -3,7 +3,8 @@ package com.picpocket.app.data.store
 import android.app.Application
 import com.picpocket.app.data.model.PageKind
 import com.picpocket.app.data.model.RedactionRect
-import kotlinx.coroutines.Dispatchers
+import com.picpocket.app.di.IoDispatcher
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -62,6 +63,7 @@ private fun StoredDocument.normalizedPages(): StoredDocument {
 @Singleton
 class DocumentStore @Inject constructor(
     private val app: Application,
+    @IoDispatcher private val io: CoroutineDispatcher,
 ) {
     private val json = Json {
         prettyPrint = true
@@ -119,20 +121,20 @@ class DocumentStore @Inject constructor(
      * a document that was written with duplicate numbers (older builds, or a bad
      * sync) can never reach the UI with colliding page keys.
      */
-    suspend fun readMetadata(documentId: String): Result<StoredDocument> = withContext(Dispatchers.IO) {
+    suspend fun readMetadata(documentId: String): Result<StoredDocument> = withContext(io) {
         val doc = decodeRaw(documentId)
             ?: return@withContext Result.failure(Exception("Document not found: $documentId"))
         Result.success(doc.normalizedPages())
     }
 
-    suspend fun writeMetadata(documentId: String, doc: StoredDocument): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun writeMetadata(documentId: String, doc: StoredDocument): Result<Unit> = withContext(io) {
         mutex.withLock {
             writeMetadataTo(documentId, doc, metadataVersion(documentId) + 1, metadataPassphrase(documentId))
         }
     }
 
     suspend fun writeMetadataAt(documentId: String, doc: StoredDocument, version: Int, passphrase: Int): Result<Unit> =
-        withContext(Dispatchers.IO) {
+        withContext(io) {
             mutex.withLock { writeMetadataTo(documentId, doc, version, passphrase) }
         }
 
@@ -155,7 +157,7 @@ class DocumentStore @Inject constructor(
         name: String,
         qualityTier: Int = 0,
         pageSize: String? = null,
-    ): Result<StoredDocument> = withContext(Dispatchers.IO) {
+    ): Result<StoredDocument> = withContext(io) {
         try {
             val now = System.currentTimeMillis()
             val id = UUID.randomUUID().toString()
@@ -172,7 +174,7 @@ class DocumentStore @Inject constructor(
         } catch (e: Exception) { Result.failure(e) }
     }
 
-    suspend fun listDocuments(): Result<List<StoredDocument>> = withContext(Dispatchers.IO) {
+    suspend fun listDocuments(): Result<List<StoredDocument>> = withContext(io) {
         try {
             val root = documentsRoot
             if (!root.exists()) return@withContext Result.success(emptyList())
@@ -185,7 +187,7 @@ class DocumentStore @Inject constructor(
         } catch (e: Exception) { Result.failure(e) }
     }
 
-    suspend fun deleteDocument(documentId: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun deleteDocument(documentId: String): Result<Unit> = withContext(io) {
         try {
             documentDir(documentId).deleteRecursively()
             clearWorkflowArtifacts(documentId)
@@ -194,7 +196,7 @@ class DocumentStore @Inject constructor(
     }
 
     /** Moves a document out of the list and into the recoverable local trash. */
-    suspend fun moveToTrash(documentId: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun moveToTrash(documentId: String): Result<Unit> = withContext(io) {
         try {
             val source = documentDir(documentId)
             if (!source.exists()) return@withContext Result.failure(Exception("Document not found"))
@@ -209,7 +211,7 @@ class DocumentStore @Inject constructor(
         } catch (e: Exception) { Result.failure(e) }
     }
 
-    suspend fun restoreFromTrash(documentId: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun restoreFromTrash(documentId: String): Result<Unit> = withContext(io) {
         try {
             val source = File(trashRoot, documentId)
             if (!source.exists()) return@withContext Result.failure(Exception("Document is not in trash"))
@@ -224,7 +226,7 @@ class DocumentStore @Inject constructor(
         } catch (e: Exception) { Result.failure(e) }
     }
 
-    suspend fun listTrash(): Result<List<TrashedDocument>> = withContext(Dispatchers.IO) {
+    suspend fun listTrash(): Result<List<TrashedDocument>> = withContext(io) {
         try {
             val root = trashRoot
             if (!root.exists()) return@withContext Result.success(emptyList())
@@ -240,7 +242,7 @@ class DocumentStore @Inject constructor(
         } catch (e: Exception) { Result.failure(e) }
     }
 
-    suspend fun deleteTrashed(documentId: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun deleteTrashed(documentId: String): Result<Unit> = withContext(io) {
         try {
             File(trashRoot, documentId).deleteRecursively()
             clearWorkflowArtifacts(documentId)
@@ -248,7 +250,7 @@ class DocumentStore @Inject constructor(
         } catch (e: Exception) { Result.failure(e) }
     }
 
-    suspend fun purgeTrash(retentionDays: Int): Int = withContext(Dispatchers.IO) {
+    suspend fun purgeTrash(retentionDays: Int): Int = withContext(io) {
         val cutoff = System.currentTimeMillis() -
             retentionDays.coerceAtLeast(1) * 24L * 60L * 60L * 1000L
         var removed = 0
@@ -286,7 +288,7 @@ class DocumentStore @Inject constructor(
      * and sequential, so corruption from older builds or a bad sync is repaired
      * on disk at startup. Returns how many documents were fixed.
      */
-    suspend fun repairPageNumbers(): Int = withContext(Dispatchers.IO) {
+    suspend fun repairPageNumbers(): Int = withContext(io) {
         mutex.withLock {
             val root = documentsRoot
             if (!root.exists()) return@withLock 0
@@ -319,7 +321,7 @@ class DocumentStore @Inject constructor(
         kind: PageKind = PageKind.IMAGE,
         pdfPageIndex: Int = 0,
         ocrText: String? = null,
-    ): Result<Int> = withContext(Dispatchers.IO) {
+    ): Result<Int> = withContext(io) {
         mutex.withLock {
             val doc = readMetadata(documentId).getOrElse { return@withLock Result.failure(it) }
             val pageNumber = doc.pages.nextNumber()
@@ -356,7 +358,7 @@ class DocumentStore @Inject constructor(
         fileSizeBytes: Long,
         filterTypeOrdinal: Int = 0,
         createdAt: Long = System.currentTimeMillis(),
-    ): Result<Unit> = withContext(Dispatchers.IO) {
+    ): Result<Unit> = withContext(io) {
         mutex.withLock {
             val doc = readMetadata(documentId).getOrElse { return@withLock Result.failure(it) }
             val assigned = if (doc.pages.any { it.pageNumber == pageNumber }) doc.pages.nextNumber() else pageNumber
@@ -378,7 +380,7 @@ class DocumentStore @Inject constructor(
         }
     }
 
-    suspend fun removePage(documentId: String, pageNumber: Int): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun removePage(documentId: String, pageNumber: Int): Result<Unit> = withContext(io) {
         mutex.withLock {
             val doc = readMetadata(documentId).getOrElse { return@withLock Result.failure(it) }
             val removed = doc.pages.filter { it.pageNumber == pageNumber }
@@ -395,7 +397,7 @@ class DocumentStore @Inject constructor(
         }
     }
 
-    suspend fun reorderPages(documentId: String, orderedPageNumbers: List<Int>): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun reorderPages(documentId: String, orderedPageNumbers: List<Int>): Result<Unit> = withContext(io) {
         mutex.withLock {
             val doc = readMetadata(documentId).getOrElse { return@withLock Result.failure(it) }
             val byNumber = doc.pages.associateBy { it.pageNumber }
@@ -412,7 +414,7 @@ class DocumentStore @Inject constructor(
         }
     }
 
-    suspend fun updatePageOcrText(documentId: String, pageNumber: Int, ocrText: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun updatePageOcrText(documentId: String, pageNumber: Int, ocrText: String): Result<Unit> = withContext(io) {
         mutex.withLock {
             val doc = readMetadata(documentId).getOrElse { return@withLock Result.failure(it) }
             val idx = doc.pages.indexOfFirst { it.pageNumber == pageNumber }
@@ -427,7 +429,7 @@ class DocumentStore @Inject constructor(
         documentId: String,
         pageNumber: Int,
         redactions: List<RedactionRect>,
-    ): Result<Unit> = withContext(Dispatchers.IO) {
+    ): Result<Unit> = withContext(io) {
         mutex.withLock {
             val doc = readMetadata(documentId).getOrElse { return@withLock Result.failure(it) }
             val idx = doc.pages.indexOfFirst { it.pageNumber == pageNumber }
@@ -444,7 +446,7 @@ class DocumentStore @Inject constructor(
         }
     }
 
-    suspend fun updateDocumentName(documentId: String, name: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun updateDocumentName(documentId: String, name: String): Result<Unit> = withContext(io) {
         mutex.withLock {
             val doc = readMetadata(documentId).getOrElse { return@withLock Result.failure(it) }
             writeMetadataTo(
@@ -456,7 +458,7 @@ class DocumentStore @Inject constructor(
         }
     }
 
-    suspend fun nextPageNumber(documentId: String): Result<Int> = withContext(Dispatchers.IO) {
+    suspend fun nextPageNumber(documentId: String): Result<Int> = withContext(io) {
         val doc = readMetadata(documentId).getOrElse { return@withContext Result.failure(it) }
         Result.success(doc.pages.nextNumber())
     }
@@ -466,7 +468,7 @@ class DocumentStore @Inject constructor(
         pageNumber: Int,
         filename: String,
         fileSizeBytes: Long,
-    ): Result<Unit> = withContext(Dispatchers.IO) {
+    ): Result<Unit> = withContext(io) {
         mutex.withLock {
             val doc = readMetadata(documentId).getOrElse { return@withLock Result.failure(it) }
             val idx = doc.pages.indexOfFirst { it.pageNumber == pageNumber }
@@ -491,13 +493,13 @@ class DocumentStore @Inject constructor(
         }
     }
 
-    suspend fun totalFileSize(documentId: String): Result<Long> = withContext(Dispatchers.IO) {
+    suspend fun totalFileSize(documentId: String): Result<Long> = withContext(io) {
         val doc = readMetadata(documentId).getOrElse { return@withContext Result.failure(it) }
         // A native document shares one source file across pages; count each file once.
         Result.success(doc.pages.distinctBy { it.filename }.sumOf { it.fileSizeBytes })
     }
 
-    suspend fun replacePages(documentId: String, keptFilenames: List<String>): Result<List<String>> = withContext(Dispatchers.IO) {
+    suspend fun replacePages(documentId: String, keptFilenames: List<String>): Result<List<String>> = withContext(io) {
         mutex.withLock {
             val doc = readMetadata(documentId).getOrElse { return@withLock Result.failure(it) }
             val kept = keptFilenames.mapNotNull { filename ->
@@ -539,7 +541,7 @@ class DocumentStore @Inject constructor(
         sourcePageNumbers: List<Int>,
         removeSources: Boolean,
         mergedOcrText: String?,
-    ): Result<Unit> = withContext(Dispatchers.IO) {
+    ): Result<Unit> = withContext(io) {
         mutex.withLock {
             val doc = readMetadata(documentId).getOrElse { return@withLock Result.failure(it) }
             val sources = doc.pages.filter { it.pageNumber in sourcePageNumbers }
@@ -572,7 +574,7 @@ class DocumentStore @Inject constructor(
         }
     }
 
-    suspend fun updateSyncExclude(documentId: String, excluded: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun updateSyncExclude(documentId: String, excluded: Boolean): Result<Unit> = withContext(io) {
         mutex.withLock {
             val doc = readMetadata(documentId).getOrElse { return@withLock Result.failure(it) }
             writeMetadataTo(documentId, doc.copy(syncExclude = excluded), metadataVersion(documentId) + 1, metadataPassphrase(documentId))
@@ -580,7 +582,7 @@ class DocumentStore @Inject constructor(
     }
 
     /** Recomputes `ocrComplete` from whether every page has text. */
-    suspend fun refreshOcrComplete(documentId: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun refreshOcrComplete(documentId: String): Result<Unit> = withContext(io) {
         mutex.withLock {
             val doc = readMetadata(documentId).getOrElse { return@withLock Result.failure(it) }
             writeMetadataTo(
@@ -593,7 +595,7 @@ class DocumentStore @Inject constructor(
     }
 
     /** Deletes a page file only when no page still references it (shared PDF sources). */
-    suspend fun deleteFileIfUnreferenced(documentId: String, filename: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun deleteFileIfUnreferenced(documentId: String, filename: String): Result<Unit> = withContext(io) {
         mutex.withLock {
             val doc = readMetadata(documentId).getOrElse { return@withLock Result.failure(it) }
             if (doc.pages.none { it.filename == filename }) {

@@ -19,12 +19,14 @@ class MainCoroutineRule(
     }
 
     override fun finished(description: Description) {
-        // Drain any Main work a ViewModel leaked out of its test (viewModelScope
-        // coroutines are not cancelled by runTest). If a pending dispatch is
-        // still queued when the next test calls setMain(), it fires into the
-        // old dispatcher and trips "Dispatchers.Main is used concurrently with
-        // setting it". Running it here, while Main is still valid, prevents the
-        // leak from contaminating the next test.
+        // Drain test-dispatcher work a ViewModel leaked out of its test
+        // (viewModelScope coroutines are not cancelled by runTest). This only
+        // covers dispatches queued on the test dispatcher. Work that hops to a
+        // REAL dispatcher (Dispatchers.IO/Default) is not visible here: when its
+        // continuation resumes onto Main during resetMain(), it still trips
+        // "Dispatchers.Main is used concurrently with setting it". Tests that
+        // exercise such code must inject the test dispatcher into it (see
+        // DocumentStore's @IoDispatcher constructor parameter).
         try {
             dispatcher.scheduler.advanceUntilIdle()
         } catch (_: Throwable) {

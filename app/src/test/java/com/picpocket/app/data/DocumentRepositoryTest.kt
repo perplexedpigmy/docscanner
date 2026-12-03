@@ -17,6 +17,7 @@ import com.picpocket.app.domain.pdfimport.PdfPageImporter
 import com.picpocket.app.util.MainCoroutineRule
 import io.mockk.coEvery
 import io.mockk.mockk
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -53,7 +54,7 @@ private fun createOcrManager(app: android.app.Application): OcrManager {
                 return com.picpocket.app.domain.ocr.OcrResult("", 0f)
             }
         },
-        DocumentStore(app),
+        DocumentStore(app, Dispatchers.IO),
     )
 }
 
@@ -76,7 +77,7 @@ class DocumentRepositoryTest {
         ).allowMainThreadQueries().build()
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
         repository = DocumentRepositoryImpl(
-            store = DocumentStore(app),
+            store = DocumentStore(app, Dispatchers.IO),
             tagDao = database.tagDao(),
             eventBus = eventBus,
             pdfPageImporter = PdfPageImporter(),
@@ -87,7 +88,7 @@ class DocumentRepositoryTest {
                         return com.picpocket.app.domain.ocr.OcrResult("", 0f)
                     }
                 },
-                DocumentStore(app),
+                DocumentStore(app, Dispatchers.IO),
             ),
             app = app,
             documentAccess = com.picpocket.app.data.store.DocumentAccessStore(app),
@@ -418,7 +419,7 @@ class DocumentRepositoryTest {
 
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
         val repo = DocumentRepositoryImpl(
-            store = DocumentStore(app),
+            store = DocumentStore(app, Dispatchers.IO),
             tagDao = database.tagDao(),
             eventBus = com.picpocket.app.data.workflow.DocumentEventBus(),
             pdfPageImporter = mockImporter,
@@ -441,7 +442,7 @@ class DocumentRepositoryTest {
 
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
         val repo = DocumentRepositoryImpl(
-            store = DocumentStore(app),
+            store = DocumentStore(app, Dispatchers.IO),
             tagDao = database.tagDao(),
             eventBus = com.picpocket.app.data.workflow.DocumentEventBus(),
             pdfPageImporter = mockImporter,
@@ -478,7 +479,7 @@ class DocumentRepositoryTest {
 
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
         val repo = DocumentRepositoryImpl(
-            store = DocumentStore(app),
+            store = DocumentStore(app, Dispatchers.IO),
             tagDao = database.tagDao(),
             eventBus = com.picpocket.app.data.workflow.DocumentEventBus(),
             pdfPageImporter = mockImporter,
@@ -533,7 +534,7 @@ class DocumentRepositoryTest {
 
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
         val repo = DocumentRepositoryImpl(
-            store = DocumentStore(app),
+            store = DocumentStore(app, Dispatchers.IO),
             tagDao = database.tagDao(),
             eventBus = com.picpocket.app.data.workflow.DocumentEventBus(),
             pdfPageImporter = mockImporter,

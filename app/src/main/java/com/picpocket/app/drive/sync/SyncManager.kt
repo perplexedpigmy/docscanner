@@ -18,6 +18,7 @@ import com.picpocket.app.drive.PassphraseStore
 import com.picpocket.app.drive.SyncState
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -192,8 +193,17 @@ class SyncManager @Inject constructor(
             _syncState.value = SyncState.Error(e.message ?: "Sync failed")
             Tracing.d(Category.DRIVE_API, TAG, "performSync: error ${e.message}")
         } finally {
-            syncMutex.release()
-            isSyncing = false
+            // A screen-scoped ViewModel can be destroyed while the sync is
+            // finishing. Cancelling release() used to abort the suspending SAF
+            // delete and skip `isSyncing = false`, leaving every later sync
+            // rejected with "already syncing" until the process restarts.
+            try {
+                withContext(NonCancellable) { syncMutex.release() }
+            } catch (e: Exception) {
+                Tracing.w(Category.DRIVE_API, TAG, "performSync: mutex release failed: ${e.message}")
+            } finally {
+                isSyncing = false
+            }
         }
     }
 

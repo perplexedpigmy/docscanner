@@ -27,6 +27,7 @@ import com.picpocket.app.domain.scanner.FakeScannerManager
 import com.picpocket.app.domain.storage.FakeFolderWriter
 import com.picpocket.app.ui.screens.detail.DocumentDetailScreen
 import com.picpocket.app.ui.screens.detail.DocumentDetailViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -41,7 +42,7 @@ class DocumentDetailCollateTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     private val app: Application = ApplicationProvider.getApplicationContext()
-    private val store = DocumentStore(app)
+    private val store = DocumentStore(app, Dispatchers.IO)
     private val repo = FakeDocumentRepository()
 
     private fun writeImage(bitmap: Bitmap): String {
