@@ -7,7 +7,9 @@ import android.provider.DocumentsContract
 import android.provider.Settings
 import com.picpocket.app.debug.Category
 import com.picpocket.app.debug.Tracing
+import com.picpocket.app.data.model.LocalContentPolicy
 import com.picpocket.app.data.repository.DocumentRepository
+import com.picpocket.app.data.store.DocumentContentPolicyStore
 import com.picpocket.app.data.store.DocumentStore
 import com.picpocket.app.data.store.MetadataNaming
 import com.picpocket.app.drive.DriveAuthManager
@@ -26,6 +28,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -47,12 +51,19 @@ class SyncManager @Inject constructor(
     private val retryHandler: RetryHandler,
     private val syncSettings: SyncSettings,
     private val syncMutex: SyncMutex,
+    private val retentionManager: LocalRetentionManager,
+    private val contentPolicy: DocumentContentPolicyStore,
     @ApplicationContext private val context: Context,
 ) {
     private val _syncState = MutableStateFlow<SyncState>(SyncState.Idle)
     val syncState: StateFlow<SyncState> = _syncState.asStateFlow()
 
     private var isSyncing = false
+
+    fun isSyncConfigured(): Boolean = syncSettings.syncEnabled && localDriveIndex.hasValidFolder()
+
+    /** Serializes local page-file writes between a full sync, on-demand pulls and stashing. */
+    private val localContentMutex = Mutex()
 
     init {
         defaultSyncScheduler.setSyncCallback { performSync() }
@@ -81,7 +92,7 @@ class SyncManager @Inject constructor(
         }
     }
 
-    suspend fun performSync() {
+    suspend fun performSync(forceEvict: Boolean = false) {
         if (!syncSettings.syncEnabled) { Tracing.d(Category.DRIVE_API, TAG, "performSync: sync disabled"); return }
         val authState = driveAuthManager.authState.value
         if (authState !is DriveAuthState.Connected) { Tracing.d(Category.DRIVE_API, TAG, "performSync: not connected (${authState::class.simpleName})"); return }
@@ -92,9 +103,7 @@ class SyncManager @Inject constructor(
         // Cache the persisted passphrase: a sync (e.g. from the background worker)
         // can run before any screen loads it, and encryption plus the verifier
         // depend on the cached value.
-        if (!encryptionManager.isEncryptionEnabled) {
-            passphraseStore.getPassphrase()?.takeIf { it.isNotBlank() }?.let { encryptionManager.setPassphrase(it) }
-        }
+        cachePassphraseIfNeeded()
 
         Tracing.d(Category.DRIVE_API, TAG, "performSync: starting rootFolderId='${localDriveIndex.getRootFolderId()}'")
         isSyncing = true
@@ -136,44 +145,34 @@ class SyncManager @Inject constructor(
                 Tracing.d(Category.DRIVE_FILES, TAG, "performSync: listing remote docs...")
                 val remoteDocs = downloadEngine.listRemoteDocuments(remoteCache)
 
-                deviceRegistry.syncRegistryFromDrive()
-
-                val remoteEncrypted = deviceRegistry.remoteEncrypted
-                val passphraseSet = encryptionManager.isEncryptionEnabled
-                val remotePassphraseCount = remoteDocs.maxOfOrNull { it.passphrase } ?: 0
-                val localPassphraseCount = localDriveIndex.passphraseCount
-
-                Tracing.d(Category.DRIVE_API, TAG, "performSync: gating remoteEncrypted=$remoteEncrypted passphraseSet=$passphraseSet localCount=$localPassphraseCount remoteCount=$remotePassphraseCount remoteDocsSize=${remoteDocs.size}")
-
-                if (remoteEncrypted && !passphraseSet) {
-                    Tracing.w(Category.DRIVE_API, TAG, "performSync: Drive encrypted, passphrase required")
-                    _syncState.value = SyncState.Error("This Drive is encrypted. Enter your passphrase to sync.")
+                val gatingError = applyGating(remoteDocs)
+                if (gatingError != null) {
+                    _syncState.value = SyncState.Error(gatingError)
                     throw SyncAborted()
-                }
-
-                if (passphraseSet && localPassphraseCount < remotePassphraseCount) {
-                    Tracing.w(Category.DRIVE_API, TAG, "performSync: stale passphrase generation (local $localPassphraseCount < remote $remotePassphraseCount)")
-                    _syncState.value = SyncState.Error("Wrong passphrase. Sync disabled until corrected.")
-                    throw SyncAborted()
-                }
-
-                if (localPassphraseCount < remotePassphraseCount) {
-                    localDriveIndex.passphraseCount = remotePassphraseCount
                 }
 
                 val excludeIds = localDocs.filter { it.syncExclude || remoteDocs.any { r -> r.docId == it.id && r.isDeleted } }.map { it.id }.toSet()
 
-                reconcile(localDocs, remoteDocs, excludeIds, remoteCache, { reason ->
-                    uploadFailure = reason
-                })
-
-                documentRepository.notifyDocumentsChanged()
+                localContentMutex.withLock {
+                    reconcile(localDocs, remoteDocs, excludeIds, remoteCache, { reason ->
+                        uploadFailure = reason
+                    })
+                }
 
                 deviceRegistry.detectOrphans(localDocs, remoteDocs, remoteCache)
 
-                deviceRegistry.syncRegistryToDrive(passphraseSet)
+                deviceRegistry.syncRegistryToDrive(encryptionManager.isEncryptionEnabled)
 
-                retryHandler.onSuccess()
+                if (uploadFailure == null) {
+                    retryHandler.onSuccess()
+                    localContentMutex.withLock {
+                        retentionManager.enforce(
+                            localDocs, remoteDocs, excludeIds, forceAll = forceEvict,
+                        )
+                    }
+                }
+
+                documentRepository.notifyDocumentsChanged()
                 }
                 } finally {
                     heartbeatJob.cancel()
@@ -207,6 +206,116 @@ class SyncManager @Inject constructor(
         }
     }
 
+    private fun cachePassphraseIfNeeded() {
+        if (!encryptionManager.isEncryptionEnabled) {
+            passphraseStore.getPassphrase()?.takeIf { it.isNotBlank() }?.let { encryptionManager.setPassphrase(it) }
+        }
+    }
+
+    /**
+     * Shared encryption gating for full syncs and on-demand pulls. Returns a
+     * user-facing error, or null when the sync may proceed.
+     */
+    private suspend fun applyGating(remoteDocs: List<DownloadEngine.RemoteDocument>): String? {
+        deviceRegistry.syncRegistryFromDrive()
+        val remoteEncrypted = deviceRegistry.remoteEncrypted
+        val passphraseSet = encryptionManager.isEncryptionEnabled
+        val remoteCount = remoteDocs.maxOfOrNull { it.passphrase } ?: 0
+        val localCount = localDriveIndex.passphraseCount
+
+        Tracing.d(
+            Category.DRIVE_API, TAG,
+            "performSync: gating remoteEncrypted=$remoteEncrypted passphraseSet=$passphraseSet localCount=$localCount remoteCount=$remoteCount remoteDocsSize=${remoteDocs.size}",
+        )
+        if (remoteEncrypted && !passphraseSet) {
+            Tracing.w(Category.DRIVE_API, TAG, "performSync: Drive encrypted, passphrase required")
+            return "This Drive is encrypted. Enter your passphrase to sync."
+        }
+        if (passphraseSet && localCount < remoteCount) {
+            Tracing.w(Category.DRIVE_API, TAG, "performSync: stale passphrase generation (local $localCount < remote $remoteCount)")
+            return "Wrong passphrase. Sync disabled until corrected."
+        }
+        if (localCount < remoteCount) {
+            localDriveIndex.passphraseCount = remoteCount
+        }
+        return null
+    }
+
+    /**
+     * Downloads one cloud-only document's latest metadata and page files.
+     * Called when the user opens it; safe to call repeatedly.
+     */
+    suspend fun ensureContentLocal(documentId: String): Result<Unit> = localContentMutex.withLock {
+        if (!documentStore.isContentStashed(documentId)) {
+            documentRepository.markDocumentAccessed(documentId)
+            return@withLock Result.success(Unit)
+        }
+        if (!syncSettings.syncEnabled) {
+            return@withLock Result.failure(Exception("Sync is not enabled."))
+        }
+        if (driveAuthManager.authState.value !is DriveAuthState.Connected) {
+            return@withLock Result.failure(Exception("Sync is not connected."))
+        }
+        if (!driveConnectivityChecker.isNetworkAvailable()) {
+            return@withLock Result.failure(Exception("No network connection."))
+        }
+        if (!localDriveIndex.hasValidFolder()) {
+            return@withLock Result.failure(Exception("No sync folder is configured."))
+        }
+
+        cachePassphraseIfNeeded()
+        val treeUri = localDriveIndex.getRootTreeUri()
+        val remoteCache = driveFileManager.prefetchRemoteFiles(treeUri)
+        val remoteDocs = downloadEngine.listRemoteDocuments(remoteCache)
+        val gating = applyGating(remoteDocs)
+        if (gating != null) return@withLock Result.failure(Exception(gating))
+
+        val remote = remoteDocs.find { it.docId == documentId }
+            ?: return@withLock Result.failure(Exception("This document is no longer on the Drive."))
+        if (remote.isDeleted) {
+            return@withLock Result.failure(Exception("This document was removed from the Drive."))
+        }
+        if (remote.metadata == null) {
+            return@withLock Result.failure(Exception("The document metadata could not be read from the Drive."))
+        }
+        if (documentStore.metadataVersion(documentId) > remote.version) {
+            return@withLock Result.failure(Exception("This document has local changes that are not synced."))
+        }
+        if (!downloadEngine.pullDocument(remote, remoteCache)) {
+            return@withLock Result.failure(Exception("Could not download this document."))
+        }
+
+        documentRepository.markDocumentAccessed(documentId)
+        documentRepository.notifyDocumentsChanged()
+        Tracing.d(Category.DRIVE_FILES, TAG, "ensureContentLocal: doc=$documentId downloaded")
+        Result.success(Unit)
+    }
+
+    /**
+     * Pulls every cloud-only document locally. Used before a passphrase change:
+     * the remote pages still use the old key, so they must be decrypted and
+     * re-encrypted while that key is still active.
+     */
+    suspend fun materializeCloudOnly(): Result<Int> {
+        if (isSyncing) return Result.failure(Exception("A sync is already running."))
+        isSyncing = true
+        _syncState.value = SyncState.Syncing
+        try {
+            val docs = documentStore.listDocuments().getOrElse { return Result.failure(it) }
+            val stashed = docs.filter { documentStore.isContentStashed(it.id) }
+            if (stashed.isEmpty()) return Result.success(0)
+            var count = 0
+            for (doc in stashed) {
+                ensureContentLocal(doc.id).getOrElse { return Result.failure(it) }
+                count++
+            }
+            return Result.success(count)
+        } finally {
+            isSyncing = false
+            _syncState.value = SyncState.Idle
+        }
+    }
+
     private suspend fun reconcile(
         localDocs: List<com.picpocket.app.data.store.StoredDocument>,
         remoteDocs: List<DownloadEngine.RemoteDocument>,
@@ -224,12 +333,32 @@ class SyncManager @Inject constructor(
             val remote = remoteDocs.find { it.docId == local.id }
             val localVersion = documentStore.metadataVersion(local.id)
             val localCount = documentStore.metadataPassphrase(local.id)
+            val cloudOnly = documentStore.isContentStashed(local.id)
+            val pinned = contentPolicy.policyFor(local.id) == LocalContentPolicy.PINNED
+
+            if (cloudOnly && remote == null) {
+                Tracing.e(Category.DRIVE_FILES, TAG, "reconcile: cloud-only doc=${local.id} has no remote copy")
+                retryHandler.onFailure()
+                onFailure("Remote copy of doc=${local.id} is missing")
+                return
+            }
+            if (cloudOnly && remote != null && localVersion > remote.version) {
+                val remotePages = remote.fileNames.toSet()
+                val missing = local.pages.map { it.filename }.toSet() - remotePages
+                if (missing.isNotEmpty()) {
+                    Tracing.e(Category.DRIVE_FILES, TAG, "reconcile: cloud-only doc=${local.id} has missing remote pages")
+                    retryHandler.onFailure()
+                    onFailure("Remote copy of doc=${local.id} is incomplete")
+                    return
+                }
+            }
 
             val action = when {
                 remote == null -> "uploadNew"
                 localVersion > remote.version -> "push"
                 remote.version > localVersion -> "pull"
                 currentCount > remote.passphrase -> "reEncrypt"
+                cloudOnly && pinned -> "pull"
                 else -> "noop"
             }
             Tracing.d(Category.DRIVE_FILES, TAG, "reconcile: doc=${local.id} localV=$localVersion remoteV=${remote?.version} localC=$localCount remoteC=${remote?.passphrase} -> $action")
@@ -248,13 +377,20 @@ class SyncManager @Inject constructor(
                     false
                 }
                 "reEncrypt" -> try {
-                    uploadEngine.forceReEncryptDocument(local.id)
+                    if (cloudOnly && !downloadEngine.pullDocument(remote!!, remoteCache)) {
+                        false
+                    } else {
+                        val reEncrypted = uploadEngine.forceReEncryptDocument(local.id)
+                        if (reEncrypted && cloudOnly) documentStore.stashContent(local.id)
+                        reEncrypted
+                    }
                 } catch (e: Exception) {
                     Tracing.e(Category.DRIVE_FILES, TAG, "reconcile: reEncrypt threw for doc=${local.id}: ${e.message}")
                     false
                 }
                 "pull" -> try {
-                    downloadEngine.pullDocument(remote!!, remoteCache)
+                    if (cloudOnly && !pinned) downloadEngine.pullMetadataOnly(remote!!)
+                    else downloadEngine.pullDocument(remote!!, remoteCache)
                 } catch (e: Exception) {
                     Tracing.e(Category.DRIVE_FILES, TAG, "reconcile: pull threw for doc=${local.id}: ${e.message}")
                     false

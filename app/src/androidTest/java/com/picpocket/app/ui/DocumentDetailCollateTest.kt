@@ -25,7 +25,10 @@ import com.picpocket.app.domain.ocr.FakeOcrEngine
 import com.picpocket.app.domain.ocr.OcrManager
 import com.picpocket.app.domain.scanner.FakeScannerManager
 import com.picpocket.app.domain.storage.FakeFolderWriter
+import com.picpocket.app.drive.sync.DocumentUsageTracker
+import com.picpocket.app.drive.sync.SyncManager
 import com.picpocket.app.ui.screens.detail.DocumentDetailScreen
+import io.mockk.mockk
 import com.picpocket.app.ui.screens.detail.DocumentDetailViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -68,7 +71,9 @@ class DocumentDetailCollateTest {
         FakePdfGenerator(),
         OcrManager(FakeOcrEngine(), store),
         FakeScannerManager(),
-            FakeFolderWriter(),
+        FakeFolderWriter(),
+        mockk<SyncManager>(relaxed = true),
+        DocumentUsageTracker(),
     )
 
     private fun waitForText(text: String) {

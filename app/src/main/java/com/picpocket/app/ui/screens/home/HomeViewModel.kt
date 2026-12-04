@@ -20,6 +20,7 @@ import com.picpocket.app.domain.export.PageSize
 import com.picpocket.app.domain.export.PdfGenerator
 import com.picpocket.app.domain.render.PageThumbCache
 import com.picpocket.app.domain.storage.FolderWriter
+import com.picpocket.app.drive.sync.SyncManager
 import com.picpocket.app.ui.components.MatchMode
 import com.picpocket.app.util.ZipUtil
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -98,6 +99,7 @@ class HomeViewModel @Inject constructor(
     private val folderWriter: FolderWriter,
     private val pageThumbCache: PageThumbCache,
     @SearchablePdf private val pdfGenerator: PdfGenerator,
+    private val syncManager: SyncManager,
 ) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(HomeUiState())
@@ -119,6 +121,7 @@ class HomeViewModel @Inject constructor(
 
     /** First-page thumbnail for the document list, cached by document revision. */
     suspend fun thumbnail(document: Document): Bitmap? {
+        if (!document.isContentLocal) return null
         val key = "${document.id}:${document.updatedAt}"
         thumbnails.get(key)?.let { return it }
         val page = repository.getPages(document.id).getOrNull()
@@ -536,6 +539,15 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             val doc = repository.getDocument(docId).getOrNull()
             if (doc != null) {
+                repository.markDocumentAccessed(docId)
+                if (!doc.isContentLocal) {
+                    syncManager.ensureContentLocal(docId).onFailure {
+                        _importEvents.tryEmit(
+                            ImportEvent.ShowError("Could not download ${doc.name}: ${it.message}"),
+                        )
+                        return@launch
+                    }
+                }
                 val pages = repository.getPages(docId).getOrNull() ?: emptyList()
                 if (pages.isNotEmpty()) {
                     pdfGenerator.generate(
@@ -634,6 +646,15 @@ class HomeViewModel @Inject constructor(
     }
 
     private suspend fun generateTempPdf(context: Context, doc: Document, redact: Boolean = false): Uri? {
+        repository.markDocumentAccessed(doc.id)
+        if (!doc.isContentLocal) {
+            syncManager.ensureContentLocal(doc.id).onFailure {
+                _importEvents.tryEmit(
+                    ImportEvent.ShowError("Could not download ${doc.name}: ${it.message}"),
+                )
+                return null
+            }
+        }
         val pages = repository.getPages(doc.id).getOrNull() ?: return null
         val tempDir = File(context.cacheDir, "exports")
         tempDir.mkdirs()

@@ -58,6 +58,9 @@ class WorkflowContext(
     /** Renders the document to a PDF once per run (plain and redacted) and caches it. */
     suspend fun renderPdf(redact: Boolean = false): Artifact {
         pdfMutex.withLock {
+            if (!document.isContentLocal) {
+                error("Document content is cloud-only; open it to download before running a workflow")
+            }
             val cached = if (redact) redactedPdfCache else plainPdfCache
             if (cached != null) return cached
             if (redact && !document.hasRedactions) {

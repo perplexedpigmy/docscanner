@@ -152,16 +152,20 @@ class TestEncryption:
     @staticmethod
     def _open_passphrase_dialog(emu, label: str):
         btn = emu.d(text=label)
-        if not btn.wait(timeout=10.0):
-            # The Encryption section sits low in the scrollable Sync screen;
-            # one upward swipe makes its controls reachable without assuming a
-            # fixed scroll position.
+        # The Encryption section sits below the new Local storage card. A single
+        # swipe is not reliable, so scroll and retry until the control is
+        # actually visible.
+        for _ in range(4):
+            if btn.wait(timeout=2.0):
+                btn.click()
+                time.sleep(1)
+                return
             try:
-                emu.d.swipe(0.5, 0.8, 0.5, 0.3)
+                emu.d.swipe(0.5, 0.75, 0.5, 0.15, duration=0.25)
             except Exception:  # noqa: BLE001 - swipe is best-effort
                 pass
-            time.sleep(1)
-        if not btn.wait(timeout=5.0):
+            time.sleep(0.5)
+        if not btn.wait(timeout=2.0):
             texts = TestEncryption._visible_texts(emu)
             raise AssertionError(
                 f"{label} button not found on {emu.serial}; visible texts={texts}"

@@ -64,6 +64,7 @@ class WorkflowEngine @Inject constructor(
         enqueueWhenDeferred: Boolean = true,
     ): RunResult {
         if (!ignoreTriggerCheck && event !in workflow.triggers) return RunResult(RunStatus.SUCCESS, emptyList())
+        repository.markDocumentAccessed(document.id)
         val ctx = WorkflowContext(
             document = document,
             app = app,

@@ -18,7 +18,10 @@ import com.picpocket.app.domain.ocr.OcrManager
 import com.picpocket.app.domain.scanner.FakeScannerManager
 import com.picpocket.app.domain.scanner.ScannerResult
 import com.picpocket.app.domain.storage.FakeFolderWriter
+import com.picpocket.app.drive.sync.DocumentUsageTracker
+import com.picpocket.app.drive.sync.SyncManager
 import com.picpocket.app.ui.screens.detail.DocumentDetailScreen
+import io.mockk.mockk
 import com.picpocket.app.ui.screens.detail.DocumentDetailViewModel
 import com.picpocket.app.util.TestBitmapFactory
 import kotlinx.coroutines.Dispatchers
@@ -96,6 +99,8 @@ class DocumentDetailScreenRescanTest {
             OcrManager(ocrEngine, store),
             FakeScannerManager(),
             FakeFolderWriter(),
+            mockk<SyncManager>(relaxed = true),
+            DocumentUsageTracker(),
         )
 
         composeRule.setContent {
@@ -141,6 +146,8 @@ class DocumentDetailScreenRescanTest {
             OcrManager(FakeOcrEngine(), store),
             scannerManager,
             FakeFolderWriter(),
+            mockk<SyncManager>(relaxed = true),
+            DocumentUsageTracker(),
         )
 
         composeRule.setContent {
@@ -185,6 +192,8 @@ class DocumentDetailScreenRescanTest {
             OcrManager(FakeOcrEngine(), store),
             scannerManager,
             FakeFolderWriter(),
+            mockk<SyncManager>(relaxed = true),
+            DocumentUsageTracker(),
         )
 
         composeRule.setContent {

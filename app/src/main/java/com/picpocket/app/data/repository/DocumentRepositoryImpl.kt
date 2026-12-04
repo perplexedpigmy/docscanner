@@ -7,11 +7,13 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.picpocket.app.data.model.Document
 import com.picpocket.app.data.model.DocumentId
+import com.picpocket.app.data.model.LocalContentPolicy
 import com.picpocket.app.data.model.Page
 import com.picpocket.app.data.model.PageKind
 import com.picpocket.app.data.model.RedactionRect
 import com.picpocket.app.data.model.Tag
 import com.picpocket.app.data.store.DocumentAccessStore
+import com.picpocket.app.data.store.DocumentContentPolicyStore
 import com.picpocket.app.data.store.DocumentStore
 import com.picpocket.app.data.store.PageNaming
 import com.picpocket.app.data.store.StoredDocument
@@ -50,6 +52,7 @@ class DocumentRepositoryImpl @Inject constructor(
     private val app: Application,
     private val eventBus: DocumentEventBus,
     private val documentAccess: DocumentAccessStore,
+    private val contentPolicyStore: DocumentContentPolicyStore,
 ) : DocumentRepository {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -76,8 +79,17 @@ class DocumentRepositoryImpl @Inject constructor(
 
     override fun observeDocuments(): Flow<List<Document>> {
         scope.launch { refreshDocuments() }
-        return combine(_documents.asStateFlow(), documentAccess.timestamps) { docs, access ->
-            docs.map { it.copy(lastAccessedAt = access[it.id] ?: it.updatedAt) }
+        return combine(
+            _documents.asStateFlow(),
+            documentAccess.timestamps,
+            contentPolicyStore.policies,
+        ) { docs, access, policies ->
+            docs.map {
+                it.copy(
+                    lastAccessedAt = access[it.id] ?: it.updatedAt,
+                    contentPolicy = policies[it.id] ?: LocalContentPolicy.AUTO,
+                )
+            }
         }
     }
 
@@ -85,6 +97,8 @@ class DocumentRepositoryImpl @Inject constructor(
         return merge(
             _documents.asStateFlow().map { Unit },
             ocrManager.metadataChanged,
+            contentPolicyStore.policies.map { Unit },
+            documentAccess.timestamps.map { Unit },
         ).map {
             store.readMetadata(documentId).getOrNull()?.toDomain()?.withAccess()
         }
@@ -246,6 +260,7 @@ class DocumentRepositoryImpl @Inject constructor(
         return store.listDocuments().mapCatching { stored ->
             val docs = stored.filter { it.name.equals(name, ignoreCase = true) }
             documentAccess.remove(docs.map { it.id })
+            contentPolicyStore.remove(docs.map { it.id })
             for (doc in docs) {
                 store.deleteDocument(doc.id).getOrThrow()
                 emit(TriggerEvent.DELETED, doc.id)
@@ -257,6 +272,7 @@ class DocumentRepositoryImpl @Inject constructor(
     override suspend fun deleteDocuments(documentIds: List<DocumentId>): Result<Unit> {
         return runCatching {
             documentAccess.remove(documentIds)
+            contentPolicyStore.remove(documentIds)
             for (id in documentIds) {
                 store.deleteDocument(id).getOrThrow()
                 emit(TriggerEvent.DELETED, id)
@@ -268,6 +284,7 @@ class DocumentRepositoryImpl @Inject constructor(
     override suspend fun deleteDocument(documentId: DocumentId): Result<Unit> {
         return store.deleteDocument(documentId).onSuccess {
             documentAccess.remove(listOf(documentId))
+            contentPolicyStore.remove(listOf(documentId))
             scope.launch { refreshDocuments() }
             emit(TriggerEvent.DELETED, documentId)
         }
@@ -276,6 +293,7 @@ class DocumentRepositoryImpl @Inject constructor(
     override suspend fun moveDocumentToTrash(documentId: DocumentId): Result<Unit> {
         return store.moveToTrash(documentId).onSuccess {
             documentAccess.remove(listOf(documentId))
+            contentPolicyStore.remove(listOf(documentId))
             scope.launch { refreshDocuments() }
             emit(TriggerEvent.DELETED, documentId)
         }
@@ -299,6 +317,10 @@ class DocumentRepositoryImpl @Inject constructor(
 
     override suspend fun markDocumentAccessed(documentId: DocumentId) {
         documentAccess.touch(documentId)
+    }
+
+    override suspend fun setContentPolicy(documentId: DocumentId, policy: LocalContentPolicy) {
+        contentPolicyStore.setPolicy(documentId, policy)
     }
 
     override suspend fun deletePage(documentId: DocumentId, pageNumber: Int): Result<Unit> {
@@ -572,7 +594,10 @@ class DocumentRepositoryImpl @Inject constructor(
     }
 
     private fun Document.withAccess(): Document =
-        copy(lastAccessedAt = documentAccess.snapshot()[id] ?: updatedAt)
+        copy(
+            lastAccessedAt = documentAccess.snapshot()[id] ?: updatedAt,
+            contentPolicy = contentPolicyStore.policyFor(id),
+        )
 
     private fun StoredDocument.toDomain(): Document {
         return Document(
@@ -586,6 +611,8 @@ class DocumentRepositoryImpl @Inject constructor(
             ocrComplete = ocrComplete,
             pageSize = pageSize,
             hasRedactions = pages.any { page -> page.redactions.isNotEmpty() },
+            contentPolicy = contentPolicyStore.policyFor(id),
+            isContentLocal = !store.isContentStashed(id),
         )
     }
 

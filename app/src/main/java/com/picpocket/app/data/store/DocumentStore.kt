@@ -499,6 +499,54 @@ class DocumentStore @Inject constructor(
         Result.success(doc.pages.distinctBy { it.filename }.sumOf { it.fileSizeBytes })
     }
 
+    /** True when the page files were removed and only metadata remains locally. */
+    fun isContentStashed(documentId: String): Boolean =
+        File(documentDir(documentId), CLOUD_MARKER).isFile
+
+    fun markContentLocal(documentId: String) {
+        File(documentDir(documentId), CLOUD_MARKER).delete()
+    }
+
+    /**
+     * Removes the page files but keeps metadata (name, pages, OCR text, tags)
+     * so the document stays in the library and can be downloaded on open.
+     * Returns the number of bytes freed.
+     */
+    suspend fun stashContent(documentId: String): Result<Long> = withContext(io) {
+        mutex.withLock {
+            val doc = readMetadata(documentId).getOrElse { return@withLock Result.failure(it) }
+            var freed = 0L
+            for (filename in doc.pages.map { it.filename }.distinct()) {
+                val file = pageFile(documentId, filename)
+                if (file.isFile) {
+                    freed += file.length()
+                    file.delete()
+                }
+            }
+            clearWorkflowArtifacts(documentId)
+            // These caches are keyed by content hashes, not doc id, so clearing
+            // the whole derived cache is the safe move; it regenerates lazily.
+            File(app.cacheDir, "page-thumbs").deleteRecursively()
+            File(app.cacheDir, "exports").listFiles()
+                ?.filter { it.name == "$documentId.pdf" || it.name == "${documentId}_redacted.pdf" }
+                ?.forEach { it.delete() }
+            File(documentDir(documentId), CLOUD_MARKER).writeText("1")
+            Result.success(freed)
+        }
+    }
+
+    /** Bytes of page content still on this device; zero for a stashed document. */
+    suspend fun localContentBytes(documentId: String): Long = withContext(io) {
+        if (isContentStashed(documentId)) return@withContext 0L
+        readMetadata(documentId).getOrNull()
+            ?.pages?.distinctBy { it.filename }?.sumOf { it.fileSizeBytes }
+            ?: 0L
+    }
+
+    private companion object {
+        const val CLOUD_MARKER = ".cloud-only"
+    }
+
     suspend fun replacePages(documentId: String, keptFilenames: List<String>): Result<List<String>> = withContext(io) {
         mutex.withLock {
             val doc = readMetadata(documentId).getOrElse { return@withLock Result.failure(it) }

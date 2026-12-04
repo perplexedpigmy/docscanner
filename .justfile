@@ -214,10 +214,10 @@ saf-test *args:
     {{inhibit}} python scripts/test_runner.py --group saf --args "{{args}}"
 
 # SINGLE-DEVICE sync scenarios, 2-way parallel.
-# Builds the APK, boots BOTH emulators, and runs the 13 single-device tests
+# Builds the APK, boots BOTH emulators, and runs the 15 single-device tests
 # concurrently via scripts/run_e2e.sh parallel: worker-1 (5554/w1) runs
 # test_01::test_a + the 4 SAF tests + push-after-edit (test_06) + interrupted
-# sync (test_12), worker-2 (5556/w2) runs test_02 + test_03 + corrupt registry
+# sync (test_12) + local retention (test_15), worker-2 (5556/w2) runs test_02 + test_03 + corrupt registry
 # (test_07) + noop resync (test_08) + offline sync (test_11) + the batch
 # import (test_01::test_batch). The five two-device scenarios (test_b,
 # test_04, test_05, test_09, test_10) are NOT included: they need both
@@ -250,10 +250,10 @@ scenario-two-device *args: clear-rclone-cache
         {{args}}
 
 # FULL SYNC SUITE via the unified runner: the scenario tier runs
-# scenario-single (13 single-device tests, 2 parallel workers) then
+# scenario-single (15 single-device tests, 2 parallel workers) then
 # scenario-two-device (5 two-device tests serial), in that order — the
 # two-device stage needs both emulators, which the parallel workers occupy.
-# Non-overlapping coverage of all 18 scenarios. Gated on saf + infra passing.
+# Non-overlapping coverage of all 21 scenarios. Gated on saf + infra passing.
 # Extra pytest args are forwarded via --args.
 scenario-test *args:
     python scripts/test_runner.py --group scenario --args "{{args}}"

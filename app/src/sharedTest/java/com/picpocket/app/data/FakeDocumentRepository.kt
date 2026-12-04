@@ -3,6 +3,7 @@ package com.picpocket.app.data
 import android.net.Uri
 import com.picpocket.app.data.model.Document
 import com.picpocket.app.data.model.DocumentId
+import com.picpocket.app.data.model.LocalContentPolicy
 import com.picpocket.app.data.model.Page
 import com.picpocket.app.data.model.RedactionRect
 import com.picpocket.app.data.model.Tag
@@ -22,6 +23,8 @@ class FakeDocumentRepository : DocumentRepository {
     private val documentTags = mutableMapOf<DocumentId, MutableStateFlow<List<Tag>>>()
     private val documentTagMap = MutableStateFlow<Map<DocumentId, List<Tag>>>(emptyMap())
     private val lastAccessed = MutableStateFlow<Map<DocumentId, Long>>(emptyMap())
+    private val policies = MutableStateFlow<Map<DocumentId, LocalContentPolicy>>(emptyMap())
+    private val contentLocal = MutableStateFlow<Map<DocumentId, Boolean>>(emptyMap())
     private var nextDocId = 0
     private var nextTagId = 1L
 
@@ -32,12 +35,27 @@ class FakeDocumentRepository : DocumentRepository {
         lastAccessed.value = lastAccessed.value + (id to at)
     }
 
+    /** Test helper: mark a document's page files as cloud-only. */
+    fun setContentLocalForTest(id: DocumentId, local: Boolean) {
+        contentLocal.value = contentLocal.value + (id to local)
+    }
+
     private fun withAccess(doc: Document): Document =
-        doc.copy(lastAccessedAt = lastAccessed.value[doc.id] ?: doc.updatedAt)
+        doc.copy(
+            lastAccessedAt = lastAccessed.value[doc.id] ?: doc.updatedAt,
+            contentPolicy = policies.value[doc.id] ?: LocalContentPolicy.AUTO,
+            isContentLocal = contentLocal.value[doc.id] ?: true,
+        )
 
     override fun observeDocuments(): Flow<List<Document>> =
-        combine(documents, lastAccessed) { docs, access ->
-            docs.map { it.copy(lastAccessedAt = access[it.id] ?: it.updatedAt) }
+        combine(documents, lastAccessed, policies, contentLocal) { docs, access, policyMap, localMap ->
+            docs.map {
+                it.copy(
+                    lastAccessedAt = access[it.id] ?: it.updatedAt,
+                    contentPolicy = policyMap[it.id] ?: LocalContentPolicy.AUTO,
+                    isContentLocal = localMap[it.id] ?: true,
+                )
+            }
         }
 
     override fun observeDocument(documentId: DocumentId): Flow<Document?> =
@@ -195,6 +213,14 @@ class FakeDocumentRepository : DocumentRepository {
             pageLists.remove(id)
         }
         return Result.success(Unit)
+    }
+
+    override suspend fun setContentPolicy(documentId: DocumentId, policy: LocalContentPolicy) {
+        policies.value = if (policy == LocalContentPolicy.AUTO) {
+            policies.value - documentId
+        } else {
+            policies.value + (documentId to policy)
+        }
     }
 
     override suspend fun deleteDocument(documentId: DocumentId): Result<Unit> {

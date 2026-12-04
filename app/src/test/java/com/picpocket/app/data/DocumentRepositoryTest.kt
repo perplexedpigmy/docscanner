@@ -92,6 +92,7 @@ class DocumentRepositoryTest {
             ),
             app = app,
             documentAccess = com.picpocket.app.data.store.DocumentAccessStore(app),
+            contentPolicyStore = com.picpocket.app.data.store.DocumentContentPolicyStore(app),
         )
     }
 
@@ -427,6 +428,7 @@ class DocumentRepositoryTest {
             ocrManager = createOcrManager(app),
             app = app,
             documentAccess = com.picpocket.app.data.store.DocumentAccessStore(app),
+            contentPolicyStore = com.picpocket.app.data.store.DocumentContentPolicyStore(app),
         )
 
         val uri = Uri.parse("content://test/test.pdf")
@@ -450,6 +452,7 @@ class DocumentRepositoryTest {
             ocrManager = createOcrManager(app),
             app = app,
             documentAccess = com.picpocket.app.data.store.DocumentAccessStore(app),
+            contentPolicyStore = com.picpocket.app.data.store.DocumentContentPolicyStore(app),
         )
 
         val uri = Uri.parse("content://test/test.pdf")
@@ -487,6 +490,7 @@ class DocumentRepositoryTest {
             ocrManager = createOcrManager(app),
             app = app,
             documentAccess = com.picpocket.app.data.store.DocumentAccessStore(app),
+            contentPolicyStore = com.picpocket.app.data.store.DocumentContentPolicyStore(app),
         )
 
         val uri = Uri.parse("content://test/test.pdf")
@@ -542,6 +546,7 @@ class DocumentRepositoryTest {
             ocrManager = createOcrManager(app),
             app = app,
             documentAccess = com.picpocket.app.data.store.DocumentAccessStore(app),
+            contentPolicyStore = com.picpocket.app.data.store.DocumentContentPolicyStore(app),
         )
 
         val uri = Uri.parse("content://test/test.pdf")

@@ -8,6 +8,7 @@ import com.picpocket.app.drive.PassphraseStore
 import com.picpocket.app.drive.SyncState
 import com.picpocket.app.drive.sync.DeviceRegistry
 import com.picpocket.app.drive.sync.LocalDriveIndex
+import com.picpocket.app.drive.sync.LocalRetentionManager
 import com.picpocket.app.drive.sync.RetryHandler
 import com.picpocket.app.drive.sync.SyncManager
 import com.picpocket.app.drive.sync.SyncSettings
@@ -46,6 +47,7 @@ class SyncViewModelTest {
     private val retryHandler = mockk<RetryHandler>()
     private val encryptionManager = mockk<EncryptionManager>(relaxed = true)
     private val passphraseStore = mockk<PassphraseStore>(relaxed = true)
+    private val retentionManager = mockk<LocalRetentionManager>(relaxed = true)
 
     private lateinit var viewModel: SyncViewModel
 
@@ -61,6 +63,9 @@ class SyncViewModelTest {
         every { deviceRegistry.getMyDeleted() } returns emptyList()
         every { deviceRegistry.getOthersDeleted() } returns emptyList()
         every { passphraseStore.getPassphrase() } returns null
+        every { syncManager.isSyncConfigured() } returns false
+        coEvery { syncManager.materializeCloudOnly() } returns Result.success(0)
+        coEvery { retentionManager.summary() } returns LocalRetentionManager.Summary(0, 0, 0)
 
         viewModel = SyncViewModel(
             app,
@@ -72,6 +77,7 @@ class SyncViewModelTest {
             retryHandler,
             encryptionManager,
             passphraseStore,
+            retentionManager,
         )
     }
 
@@ -145,6 +151,14 @@ class SyncViewModelTest {
     }
 
     @Test
+    fun `retention days persist in sync settings and state`() {
+        viewModel.setRetentionDays(30)
+
+        assertEquals(30, viewModel.uiState.value.retentionDays)
+        verify { syncSettings.localRetentionDays = 30 }
+    }
+
+    @Test
     fun `disconnect clears folder and signs out`() {
         every { localDriveIndex.clearFolder() } returns Unit
 
@@ -198,6 +212,19 @@ class SyncViewModelTest {
         viewModel.verifyConnection()
         viewModel.disableEncryption()
         coVerify(inverse = true) { syncManager.performSync() }
+    }
+
+    @Test
+    fun `a failed cloud-only materialization aborts the passphrase change`() = runTest {
+        every { passphraseStore.getPassphrase() } returns "old"
+        coEvery { syncManager.materializeCloudOnly() } returns Result.failure(Exception("offline"))
+
+        viewModel.setEncryptionPassphrase("new")
+        advanceUntilIdle()
+
+        verify(inverse = true) { encryptionManager.setPassphrase("new") }
+        coVerify(inverse = true) { syncManager.performSync() }
+        assertTrue(viewModel.uiState.value.message?.contains("cloud-only") == true)
     }
 
     @Test

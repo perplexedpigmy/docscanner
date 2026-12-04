@@ -11,6 +11,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.picpocket.app.data.model.Document
 import com.picpocket.app.data.model.DocumentId
+import com.picpocket.app.data.model.LocalContentPolicy
 import com.picpocket.app.data.model.Page
 import com.picpocket.app.data.model.Tag
 import com.picpocket.app.data.repository.DocumentRepository
@@ -31,6 +32,8 @@ import com.picpocket.app.domain.scanner.ScannerManager
 import com.picpocket.app.domain.scanner.ScannerResult
 import com.picpocket.app.domain.storage.FolderWriter
 import com.picpocket.app.domain.workflow.model.RunStatus
+import com.picpocket.app.drive.sync.DocumentUsageTracker
+import com.picpocket.app.drive.sync.SyncManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -96,6 +99,8 @@ data class DetailUiState(
     val collateJoints: List<Int> = emptyList(),
     val collateResetToken: Int = 0,
     val savingToDrive: Boolean = false,
+    val contentLoading: Boolean = false,
+    val contentError: String? = null,
 )
 
 
@@ -108,6 +113,8 @@ class DocumentDetailViewModel @Inject constructor(
     private val ocrManager: OcrManager,
     private val scannerManager: ScannerManager,
     private val folderWriter: FolderWriter,
+    private val syncManager: SyncManager,
+    private val usageTracker: DocumentUsageTracker,
     private val pageRenderer: PageRenderer = PageRenderer(),
     private val pageThumbCache: PageThumbCache? = null,
     private val activityBus: WorkflowActivityBus = WorkflowActivityBus(),
@@ -145,7 +152,11 @@ class DocumentDetailViewModel @Inject constructor(
     )
 
     fun loadDocument(documentId: DocumentId) {
+        if (currentDocumentId.isNotEmpty() && currentDocumentId != documentId) {
+            usageTracker.exit(currentDocumentId)
+        }
         currentDocumentId = documentId
+        usageTracker.enter(documentId)
         goneReported = false
         lastActivity = null
         reportedActivity = null
@@ -167,7 +178,12 @@ class DocumentDetailViewModel @Inject constructor(
                     return@collect
                 }
                 _uiState.update { it.copy(document = doc) }
-                if (!doc.ocrComplete) {
+                if (!doc.isContentLocal) {
+                    _uiState.update { it.copy(ocrRunning = false) }
+                    if (!_uiState.value.contentLoading && _uiState.value.contentError == null) {
+                        downloadContent(documentId)
+                    }
+                } else if (!doc.ocrComplete) {
                     _uiState.update { it.copy(ocrRunning = true) }
                     launch {
                         ocrManager.runOcr(documentId)
@@ -200,6 +216,87 @@ class DocumentDetailViewModel @Inject constructor(
             val doc = documentStore.readMetadata(documentId).getOrNull()
             _uiState.update { it.copy(syncExcluded = doc?.syncExclude ?: false) }
         }
+    }
+
+    private fun downloadContent(documentId: DocumentId) {
+        if (_uiState.value.contentLoading) return
+        _uiState.update { it.copy(contentLoading = true, contentError = null) }
+        viewModelScope.launch {
+            val result = syncManager.ensureContentLocal(documentId)
+            _uiState.update {
+                it.copy(
+                    contentLoading = false,
+                    contentError = result.exceptionOrNull()?.message,
+                )
+            }
+        }
+    }
+
+    fun retryContentDownload() {
+        val documentId = currentDocumentId
+        if (documentId.isEmpty()) return
+        _uiState.update { it.copy(contentError = null) }
+        downloadContent(documentId)
+    }
+
+    fun pinDocument() {
+        val documentId = currentDocumentId
+        if (documentId.isEmpty()) return
+        viewModelScope.launch {
+            repository.setContentPolicy(documentId, LocalContentPolicy.PINNED)
+            val result = syncManager.ensureContentLocal(documentId)
+            result.exceptionOrNull()?.let {
+                _messages.emit("Pinned, but download failed: ${it.message}")
+            }
+        }
+    }
+
+    fun stashDocument() {
+        val documentId = currentDocumentId
+        if (documentId.isEmpty()) return
+        if (_uiState.value.syncExcluded) {
+            viewModelScope.launch { _messages.emit("Sync is excluded for this document") }
+            return
+        }
+        if (!syncManager.isSyncConfigured()) {
+            viewModelScope.launch { _messages.emit("Set up sync before removing local copies") }
+            return
+        }
+        viewModelScope.launch {
+            repository.setContentPolicy(documentId, LocalContentPolicy.STASHED)
+            syncManager.performSync()
+            val removed = documentStore.isContentStashed(documentId)
+            _messages.emit(
+                if (removed) "Local copy removed"
+                else "Will remove the local copy after the next successful sync",
+            )
+        }
+    }
+
+    fun removeStash() {
+        val documentId = currentDocumentId
+        if (documentId.isEmpty()) return
+        viewModelScope.launch {
+            repository.setContentPolicy(documentId, LocalContentPolicy.AUTO)
+            _messages.emit("Local retention policy restored")
+        }
+    }
+
+    fun unpinDocument() {
+        val documentId = currentDocumentId
+        if (documentId.isEmpty()) return
+        viewModelScope.launch {
+            repository.setContentPolicy(documentId, LocalContentPolicy.AUTO)
+        }
+    }
+
+    fun downloadNow() {
+        retryContentDownload()
+    }
+
+    override fun onCleared() {
+        if (currentDocumentId.isNotEmpty()) usageTracker.exit(currentDocumentId)
+        super.onCleared()
     }
 
     private fun reportActivity(activity: WorkflowActivity?) {
@@ -625,6 +722,7 @@ class DocumentDetailViewModel @Inject constructor(
 
     /** Renders a page for list display (PDF pages need on-demand rendering). */
     suspend fun pageThumbnail(page: Page): Bitmap? {
+        if (_uiState.value.document?.isContentLocal == false) return null
         val cache = pageThumbCache
         if (cache != null) return cache.thumbnail(page)
         return pageRenderer.render(
