@@ -3,6 +3,7 @@ package com.picpocket.app.data.repository
 import android.net.Uri
 import com.picpocket.app.data.model.Document
 import com.picpocket.app.data.model.DocumentId
+import com.picpocket.app.data.model.LocalContentPolicy
 import com.picpocket.app.data.model.Page
 import com.picpocket.app.data.model.RedactionRect
 import com.picpocket.app.data.model.Tag
@@ -57,4 +58,7 @@ interface DocumentRepository {
 
     /** Records that the document was opened ("last seen"); local-only. */
     suspend fun markDocumentAccessed(documentId: DocumentId)
+
+    /** Sets the device-local AUTO/PINNED/STASHED policy; not synced. */
+    suspend fun setContentPolicy(documentId: DocumentId, policy: LocalContentPolicy)
 }

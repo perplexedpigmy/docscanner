@@ -9,7 +9,9 @@ import com.picpocket.app.domain.export.FakePdfGenerator
 import com.picpocket.app.domain.render.PageRenderer
 import com.picpocket.app.domain.render.PageThumbCache
 import com.picpocket.app.domain.storage.FakeFolderWriter
+import com.picpocket.app.drive.sync.SyncManager
 import com.picpocket.app.domain.workflow.model.TriggerEvent
+import io.mockk.mockk
 import com.picpocket.app.domain.workflow.model.Workflow
 import com.picpocket.app.ui.components.MatchMode
 import com.picpocket.app.ui.screens.home.HomeViewModel
@@ -57,6 +59,7 @@ class HomeViewModelTest {
             FakeFolderWriter(),
             PageThumbCache(app, PageRenderer()),
             pdf,
+            mockk<SyncManager>(relaxed = true),
         )
     }
 

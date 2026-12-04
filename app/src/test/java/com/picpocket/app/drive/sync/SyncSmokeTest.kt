@@ -41,6 +41,7 @@ class SyncSmokeTest {
     private val syncSettings = mockk<SyncSettings>()
     private val context = mockk<android.content.Context>()
     private val syncMutex = mockk<SyncMutex>()
+    private val contentPolicy = mockk<com.picpocket.app.data.store.DocumentContentPolicyStore>()
 
     private lateinit var syncManager: SyncManager
 
@@ -69,6 +70,7 @@ class SyncSmokeTest {
         coEvery { syncMutex.acquire() } returns true
         coEvery { syncMutex.release() } returns Unit
         coEvery { syncMutex.heartbeat() } returns Unit
+        every { contentPolicy.policyFor(any()) } returns com.picpocket.app.data.model.LocalContentPolicy.AUTO
 
         syncManager = SyncManager(
             driveAuthManager,
@@ -86,6 +88,8 @@ class SyncSmokeTest {
             retryHandler,
             syncSettings,
             syncMutex,
+            mockk<LocalRetentionManager>(relaxed = true),
+            contentPolicy,
             context,
         )
     }

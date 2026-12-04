@@ -85,6 +85,14 @@ class DownloadEngine @Inject constructor(
         return driveFileManager.readFile(treeUri, docId, ".deleted", remoteCache)
     }
 
+    /** Updates the local metadata without downloading page files. */
+    suspend fun pullMetadataOnly(remote: RemoteDocument): Boolean {
+        val meta = remote.metadata ?: return false
+        return documentStore.writeMetadataAt(
+            remote.docId, meta, remote.version, remote.passphrase,
+        ).isSuccess
+    }
+
     suspend fun pullDocument(
         remote: RemoteDocument,
         remoteCache: Map<String, List<DocumentFile>>? = null,

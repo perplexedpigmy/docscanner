@@ -73,9 +73,12 @@ class TestInterruptedSync:
         emu_a.open_app()
         sync_with_false_mutex_retry(emu_a, watcher_a, timeout=600.0)
 
-        # The interrupted upload may have left 0-byte files on Drive
-        # (the app's nextSyncRegistryFromDrive openInputStream fails
-        # on "exists but could not be read" files). Delete them and
+        # The interrupted upload may leave two kinds of residue in the doc
+        # folder: 0-byte files (the app's next syncRegistryFromDrive
+        # openInputStream fails on "exists but could not be read" files) and
+        # the Nextcloud client's orphaned upload temp
+        # (<sha256>.ocTransferId<id>.part). The app cannot see or clean the
+        # client's temp, so remove both before the Drive-finality check and
         # re-sync so the pages are fully uploaded.
         if doc_for_mid:
             for _ in range(3):
@@ -83,13 +86,20 @@ class TestInterruptedSync:
                 if not doc:
                     break
                 files = oracle.list_folder_with_lengths(f"/PicPocketTest/{doc}")
-                zeros = [name for name, size in files.items() if size is None or size == 0]
-                if not zeros:
+                residue = [
+                    name for name, size in files.items()
+                    if size is None or size == 0
+                    or ".ocTransferId" in name
+                    or name.endswith(".part")
+                ]
+                if not residue:
                     break
-                for child in zeros:
+                for child in residue:
                     oracle._delete_entry(child, base_path=f"/PicPocketTest/{doc}")
-                logger.info("Deleted %d zero-byte file(s), re-triggering recovery sync",
-                            len(zeros))
+                logger.info(
+                    "Deleted %d upload residue file(s), re-triggering recovery sync",
+                    len(residue),
+                )
                 emu_a.trigger_sync()
                 sync_with_false_mutex_retry(emu_a, watcher_a, timeout=600.0)
 

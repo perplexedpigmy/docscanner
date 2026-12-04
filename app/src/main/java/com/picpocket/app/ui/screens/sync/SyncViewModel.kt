@@ -12,6 +12,7 @@ import com.picpocket.app.drive.SyncState
 import com.picpocket.app.drive.sync.DeviceRegistry
 import com.picpocket.app.drive.sync.FolderLocator
 import com.picpocket.app.drive.sync.LocalDriveIndex
+import com.picpocket.app.drive.sync.LocalRetentionManager
 import com.picpocket.app.drive.sync.RetryHandler
 import com.picpocket.app.drive.sync.SyncManager
 import com.picpocket.app.drive.sync.SyncSettings
@@ -31,6 +32,10 @@ data class SyncUiState(
     val trashCount: Int = 0,
     val removedByOthersCount: Int = 0,
     val encryptionEnabled: Boolean = false,
+    val retentionDays: Int = 0,
+    val localBytes: Long = 0,
+    val cloudOnlyCount: Int = 0,
+    val message: String? = null,
 )
 
 sealed interface ConnectionState {
@@ -55,6 +60,7 @@ class SyncViewModel @Inject constructor(
     private val retryHandler: RetryHandler,
     private val encryptionManager: EncryptionManager,
     private val passphraseStore: PassphraseStore,
+    private val retentionManager: LocalRetentionManager,
 ) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(SyncUiState())
@@ -67,6 +73,7 @@ class SyncViewModel @Inject constructor(
         viewModelScope.launch {
             syncManager.syncState.collect { state ->
                 _uiState.update { it.copy(syncState = state) }
+                if (state !is SyncState.Syncing) refreshStorageSummary()
             }
         }
         val savedPassphrase = passphraseStore.getPassphrase()
@@ -90,32 +97,76 @@ class SyncViewModel @Inject constructor(
                 trashCount = deviceRegistry.getMyDeleted().size,
                 removedByOthersCount = deviceRegistry.getOthersDeleted().size,
                 encryptionEnabled = encryptionManager.isEncryptionEnabled,
+                retentionDays = syncSettings.localRetentionDays,
             )
+        }
+        refreshStorageSummary()
+    }
+
+    fun refreshStorageSummary() {
+        viewModelScope.launch {
+            val summary = retentionManager.summary()
+            _uiState.update {
+                it.copy(localBytes = summary.localBytes, cloudOnlyCount = summary.cloudOnlyCount)
+            }
+        }
+    }
+
+    fun setRetentionDays(days: Int) {
+        syncSettings.localRetentionDays = days
+        _uiState.update { it.copy(retentionDays = days) }
+    }
+
+    fun freeUpSpaceNow() {
+        if (syncManager.syncState.value is SyncState.Syncing) return
+        viewModelScope.launch {
+            retryHandler.reset()
+            syncManager.performSync(forceEvict = true)
+            refreshStorageSummary()
         }
     }
 
     fun setEncryptionPassphrase(passphrase: String) {
         if (syncManager.syncState.value is SyncState.Syncing) return
-        if (passphrase != passphraseStore.getPassphrase()) {
-            localDriveIndex.passphraseCount = localDriveIndex.passphraseCount + 1
-        }
-        encryptionManager.setPassphrase(passphrase)
-        passphraseStore.savePassphrase(passphrase)
+        if (passphrase == passphraseStore.getPassphrase()) return
         viewModelScope.launch {
+            // Stashed pages still use the old key; pull them before installing
+            // the new passphrase, otherwise they can never be re-encrypted.
+            val materialized = syncManager.materializeCloudOnly()
+            if (materialized.isFailure) {
+                showMessage(
+                    "Could not prepare cloud-only documents: " +
+                        (materialized.exceptionOrNull()?.message ?: "download failed"),
+                )
+                return@launch
+            }
+            localDriveIndex.passphraseCount = localDriveIndex.passphraseCount + 1
+            encryptionManager.setPassphrase(passphrase)
+            passphraseStore.savePassphrase(passphrase)
+            _uiState.update { it.copy(encryptionEnabled = true) }
             syncManager.performSync()
+            refreshStorageSummary()
         }
-        _uiState.update { it.copy(encryptionEnabled = true) }
     }
 
     fun disableEncryption() {
         if (syncManager.syncState.value is SyncState.Syncing) return
-        localDriveIndex.passphraseCount = localDriveIndex.passphraseCount + 1
-        encryptionManager.clearPassphrase()
-        passphraseStore.clearPassphrase()
         viewModelScope.launch {
+            val materialized = syncManager.materializeCloudOnly()
+            if (materialized.isFailure) {
+                showMessage(
+                    "Could not prepare cloud-only documents: " +
+                        (materialized.exceptionOrNull()?.message ?: "download failed"),
+                )
+                return@launch
+            }
+            localDriveIndex.passphraseCount = localDriveIndex.passphraseCount + 1
+            encryptionManager.clearPassphrase()
+            passphraseStore.clearPassphrase()
+            _uiState.update { it.copy(encryptionEnabled = false) }
             syncManager.performSync()
+            refreshStorageSummary()
         }
-        _uiState.update { it.copy(encryptionEnabled = false) }
     }
 
     fun handleFolderPickerResult(uri: Uri?) {
@@ -161,5 +212,13 @@ class SyncViewModel @Inject constructor(
 
     fun dismissAction() {
         _actionState.value = SyncActionState.Idle
+    }
+
+    fun clearMessage() {
+        _uiState.update { it.copy(message = null) }
+    }
+
+    private fun showMessage(text: String) {
+        _uiState.update { it.copy(message = text) }
     }
 }

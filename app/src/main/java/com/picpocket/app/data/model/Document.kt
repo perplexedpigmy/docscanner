@@ -16,4 +16,8 @@ data class Document(
     val lastAccessedAt: Long = 0,
     /** True when at least one page has an area marked to hide. */
     val hasRedactions: Boolean = false,
+    /** Device-local pin/stash policy; not synced. */
+    val contentPolicy: LocalContentPolicy = LocalContentPolicy.AUTO,
+    /** False when page files are cloud-only and must be downloaded on open. */
+    val isContentLocal: Boolean = true,
 )

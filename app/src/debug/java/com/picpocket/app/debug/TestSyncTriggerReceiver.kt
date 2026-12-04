@@ -3,8 +3,12 @@ package com.picpocket.app.debug
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.picpocket.app.data.model.LocalContentPolicy
+import com.picpocket.app.data.store.DocumentAccessStore
+import com.picpocket.app.data.store.DocumentContentPolicyStore
 import com.picpocket.app.drive.sync.RetryHandler
 import com.picpocket.app.drive.sync.SyncManager
+import com.picpocket.app.drive.sync.SyncSettings
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -38,19 +42,53 @@ class TestSyncTriggerReceiver : BroadcastReceiver() {
     interface SyncManagerEntryPoint {
         fun syncManager(): SyncManager
         fun retryHandler(): RetryHandler
+        fun documentAccessStore(): DocumentAccessStore
+        fun contentPolicyStore(): DocumentContentPolicyStore
+        fun syncSettings(): SyncSettings
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != ACTION_SYNC_NOW) return
         val entryPoint = EntryPointAccessors
             .fromApplication(context.applicationContext, SyncManagerEntryPoint::class.java)
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            entryPoint.retryHandler().reset()
-            entryPoint.syncManager().performSync()
+        when (intent.action) {
+            ACTION_SYNC_NOW -> CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                entryPoint.retryHandler().reset()
+                entryPoint.syncManager().performSync()
+            }
+            ACTION_EVICT_NOW -> CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                entryPoint.retryHandler().reset()
+                entryPoint.syncManager().performSync(forceEvict = true)
+            }
+            ACTION_SET_ACCESS -> {
+                val documentId = intent.getStringExtra(EXTRA_DOCUMENT_ID) ?: return
+                entryPoint.documentAccessStore().setTimestamp(
+                    documentId,
+                    intent.getLongExtra(EXTRA_AT, 0L),
+                )
+            }
+            ACTION_SET_RETENTION -> {
+                entryPoint.syncSettings().localRetentionDays =
+                    intent.getIntExtra(EXTRA_DAYS, 0)
+            }
+            ACTION_SET_POLICY -> {
+                val documentId = intent.getStringExtra(EXTRA_DOCUMENT_ID) ?: return
+                val policy = intent.getStringExtra(EXTRA_POLICY)
+                    ?.let { runCatching { LocalContentPolicy.valueOf(it) }.getOrNull() }
+                    ?: return
+                entryPoint.contentPolicyStore().setPolicy(documentId, policy)
+            }
         }
     }
 
     companion object {
         const val ACTION_SYNC_NOW = "com.picpocket.app.action.SYNC_NOW"
+        const val ACTION_EVICT_NOW = "com.picpocket.app.action.TEST_EVICT_NOW"
+        const val ACTION_SET_ACCESS = "com.picpocket.app.action.TEST_SET_ACCESS"
+        const val ACTION_SET_RETENTION = "com.picpocket.app.action.TEST_SET_RETENTION"
+        const val ACTION_SET_POLICY = "com.picpocket.app.action.TEST_SET_POLICY"
+        const val EXTRA_DOCUMENT_ID = "document_id"
+        const val EXTRA_AT = "at"
+        const val EXTRA_DAYS = "days"
+        const val EXTRA_POLICY = "policy"
     }
 }

@@ -66,17 +66,37 @@ SYNC_TAG = "SyncManager"
 class SyncWatcher:
     def __init__(self, device: AdbDevice):
         self.device = device
+        # Set by arm(): the logcat was cleared and lastSeen snapshotted BEFORE
+        # the sync was triggered, so wait_for_sync must not clear again.
+        self._armed_since: Optional[int] = None
+
+    def arm(self) -> int:
+        """Clear logcat and snapshot lastSeen just before triggering a sync.
+
+        Call this BEFORE the trigger. A fast sync can finish inside the few
+        seconds between the tap and wait_for_sync. If wait_for_sync cleared the
+        buffer and read lastSeen afterwards, both success signals (the
+        "performSync: complete" line and the advanced index) would already be
+        in the past and the wait would time out on a sync that succeeded.
+        """
+        self.device.logcat_clear()
+        self._armed_since = _get_last_seen(self.device) or 0
+        return self._armed_since
 
     def wait_for_sync(self, timeout: float = 60.0) -> str:
-        since = _get_last_seen(self.device) or 0
+        since = self._armed_since
+        self._armed_since = None
+        if since is None:
+            # Not armed by a caller that triggers the sync itself: preserve the
+            # original behaviour (clear, then sample the index).
+            self.device.logcat_clear()
+            since = _get_last_seen(self.device) or 0
         # Poll the cheap drive_index.json lastSeen (a fast run-as cat) AND a
-        # filtered SyncManager logcat every second. lastSeen only advances on a
-        # SUCCESSFUL reconcile (syncRegistryToDrive runs after the reconcile
-        # loop, which returns early on any upload/download abort), so the index
-        # is a trustworthy success signal. The continuous filtered logcat scan
-        # still catches terminal failures so a broken sync is never reported
-        # complete.
-        self.device.logcat_clear()
+        # filtered SyncManager logcat every second. lastSeen advances when
+        # syncRegistryToDrive runs after the reconcile loop, so any advance is
+        # a sync-progress signal; per-file success is still checked by the
+        # integrity assertions. The filtered logcat scan catches the real
+        # "performSync: complete" line and any terminal failure.
         deadline = time.time() + timeout
         while time.time() < deadline:
             output = self.device.logcat_filtered(SYNC_TAG)
@@ -90,7 +110,9 @@ class SyncWatcher:
                             f"Sync ended in failure before 'performSync: complete': {line}"
                         )
             last_seen = _get_last_seen(self.device)
-            if last_seen is not None and last_seen > since + 1000:
+            # Any advance from the pre-trigger snapshot means a sync ran. The
+            # old `since + 1000` slack discarded sub-second syncs.
+            if last_seen is not None and last_seen > since:
                 logger.info("wait_for_sync matched via index lastSeen=%s", last_seen)
                 return f"sync complete (index lastSeen: {last_seen})"
             time.sleep(1)
@@ -285,6 +307,9 @@ def sync_with_false_mutex_retry(emu, watcher, timeout: float = 60.0,
     """
     for attempt in range(1, retries + 1):
         if trigger or attempt > 1:
+            # Arm BEFORE the trigger: a fast sync must not complete between
+            # the tap and the watcher's initial logcat clear / lastSeen read.
+            watcher.arm()
             emu.trigger_sync()
         try:
             return watcher.wait_for_sync(timeout=timeout)

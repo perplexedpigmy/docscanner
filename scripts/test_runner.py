@@ -32,6 +32,11 @@ import time
 from pathlib import Path
 from xml.etree import ElementTree
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX hosts
+    fcntl = None
+
 from rich.console import Console
 from rich.progress import (
     BarColumn,
@@ -116,6 +121,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SYNC_TESTS = ROOT / "sync-tests"
 VENV_PYTHON = SYNC_TESTS / ".venv" / "bin" / "python"
 DB_PATH = ROOT / "tmp" / "test-results.json"
+RUN_LOCK_PATH = ROOT / "tmp" / ".test-runner.lock"
 LOG_DIR = ROOT / "tmp" / "test-logs"
 GRADLEW = ROOT / "gradlew"
 UNIT_XML_DIR = ROOT / "app" / "build" / "test-results" / "testDebugUnitTest"
@@ -132,6 +138,12 @@ APK_OUT = ROOT / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
 # only those scripts establish, so it is excluded from the instrumented tier
 # sweep and run explicitly by the probe harness instead.
 EXCLUDED_INSTRUMENTED_CLASSES = ["com.picpocket.app.drive.SAFWriteProbeTest"]
+
+# pytest -v result line. The node id may be a class method (path::Class::test)
+# or a module-level function (path::test); both must be counted.
+PYTEST_RESULT_RE = re.compile(
+    r"(\S+::\S+(?:::\S+)?)\s+\b(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\b"
+)
 
 console = Console()
 
@@ -157,6 +169,7 @@ SCENARIO_WORKERS = {
         "scenarios/test_06_push_after_local_edit.py",
         "scenarios/test_12_interrupted_sync.py",
         "scenarios/test_14_native_pdf_prune.py",
+        "scenarios/test_15_local_retention.py",
     ]),
     "w2": ("emulator-5556", [
         "scenarios/test_02_remote_add_page.py",
@@ -174,7 +187,7 @@ EXPECTED_COUNTS = {
     "instrumented": None,  # parsed from JUnit XML after the batch run
     "infra": None,         # collected with pytest --collect-only
     "saf": 4,
-    "scenario": 14 + 5 + 1,  # parallel workers (8 + 6) + serial phase (5) + setup-code join
+    "scenario": 15 + 5 + 1,  # parallel workers (9 + 6) + serial phase (5) + setup-code join
 }
 
 TIERS = {
@@ -546,7 +559,7 @@ def run_pytest_tier(tier: str, args, log_dir: Path, verbose: bool, progress: Pro
 
     def on_line(line: str):
         # pytest -v lines look like: "scenarios/...py::TestX::test_y PASSED [ 2%]"
-        m = re.search(r"(\S+::\S+::\S+)\s+\b(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\b", line)
+        m = PYTEST_RESULT_RE.search(line)
         if m:
             nodeid, result = m.group(1), m.group(2)
             key = "pass" if result in ("PASSED", "SKIPPED", "XFAIL", "XPASS") else "fail"
@@ -599,7 +612,7 @@ def _run_scenario_all(args, log_dir, verbose, progress, db):
 
     def on_line(line: str):
         # pytest -v lines look like: "scenarios/...py::TestX::test_y PASSED [ 2%]"
-        m = re.search(r"(\S+::\S+::\S+)\s+\b(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\b", line)
+        m = PYTEST_RESULT_RE.search(line)
         if m:
             nodeid, result = m.group(1), m.group(2)
             key = "pass" if result in ("PASSED", "SKIPPED", "XFAIL", "XPASS") else "fail"
@@ -651,7 +664,7 @@ def _run_scenario_nodeids(nodeids: list[str], args, log_dir, verbose, progress, 
     failed_items: list[str] = []
 
     def on_line(line: str):
-        m = re.search(r"(\S+::\S+::\S+)\s+\b(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\b", line)
+        m = PYTEST_RESULT_RE.search(line)
         if m:
             nodeid, result = m.group(1), m.group(2)
             key = "pass" if result in ("PASSED", "SKIPPED", "XFAIL", "XPASS") else "fail"
@@ -697,8 +710,15 @@ def ensure_emulator(mode: str, verbose: bool) -> None:
     if mode == "single":
         env["EMULATOR_SERIAL"] = EMULATOR_A
     console.print(f"[cyan]booting emulator ({mode})...[/]")
-    run([str(VENV_PYTHON), str(EMULATOR_SCRIPT)], SYNC_TESTS, LOG_DIR / "emulator.log",
-        verbose, env=env)
+    rc = run([str(VENV_PYTHON), str(EMULATOR_SCRIPT)], SYNC_TESTS, LOG_DIR / "emulator.log",
+             verbose, env=env)
+    if rc != 0:
+        # Usually an incomplete sync_test_ready snapshot (no ram.bin). Abort
+        # now instead of letting every emulator tier time out test by test.
+        console.print(
+            f"[red]emulator boot failed[/] (rc={rc}); see {LOG_DIR / 'emulator.log'}"
+        )
+        raise SystemExit(1)
 
 
 def scan_unit_classes() -> list[str]:
@@ -836,6 +856,40 @@ def suite_eta_seconds(db: dict, remaining: list[str]) -> float | None:
     return total if known else None
 
 
+_run_lock_fd: int | None = None
+
+
+def acquire_run_lock() -> None:
+    """Refuse to start a second runner while one is active.
+
+    Two sessions both call ensure_emulator (which kills and reboots the
+    emulators) and start/stop the shared Nextcloud stack, so they corrupt
+    each other's runs. fcntl.flock is released automatically when the
+    process exits, including on SIGTERM.
+    """
+    global _run_lock_fd
+    if fcntl is None:
+        return
+    RUN_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(RUN_LOCK_PATH, os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        try:
+            holder = os.pread(fd, 32, 0).decode().strip()
+        except OSError:
+            holder = ""
+        os.close(fd)
+        raise SystemExit(
+            f"another test run is already active (pid {holder or 'unknown'}); "
+            f"refusing to start a second session.\n"
+            f"Lock: {RUN_LOCK_PATH}. Wait for it to finish or stop it first."
+        )
+    os.ftruncate(fd, 0)
+    os.write(fd, str(os.getpid()).encode())
+    _run_lock_fd = fd
+
+
 def run_plan(args) -> int:
     db = load_db()
     plan = build_plan(args, db)
@@ -859,6 +913,8 @@ def run_plan(args) -> int:
         console.print(table)
         console.print(f"overall ETA: {format_duration(suite_eta_seconds(db, plan))}")
         return 0
+
+    acquire_run_lock()
 
     snapshots: dict[str, float | None] = {}
     remaining = list(plan)

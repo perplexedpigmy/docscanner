@@ -113,6 +113,67 @@ class TestEncryption:
         ), "Doc not present on B after P2"
 
     @staticmethod
+    def _visible_texts(emu) -> list[str]:
+        try:
+            return [
+                tv.get_text()
+                for tv in emu.d(className="android.widget.TextView")
+                if tv.get_text()
+            ]
+        except Exception:  # noqa: BLE001 - diagnostics only
+            return []
+
+    @staticmethod
+    def _open_sync_screen(emu):
+        """Open the app's Settings -> Sync screen, retrying the navigation.
+
+        open_settings() can fail silently and the Settings row can be tapped
+        before it renders, leaving the caller on the wrong screen with no
+        Encryption section. Confirm the Sync screen is really up (its "Sync
+        Now" button) before looking for encryption controls.
+        """
+        for attempt in range(1, 4):
+            if emu.open_settings():
+                row = emu.d(text="Sync")
+                if row.wait(timeout=5.0):
+                    row.click()
+                    if emu.d(text="Sync Now").wait(timeout=10.0):
+                        return
+            logger.warning(
+                "Sync screen did not open on %s (attempt %d/3); retrying",
+                emu.serial, attempt,
+            )
+            emu._go_home(timeout=10.0)
+        texts = TestEncryption._visible_texts(emu)
+        raise AssertionError(
+            f"Sync screen did not open on {emu.serial}; visible texts={texts}"
+        )
+
+    @staticmethod
+    def _open_passphrase_dialog(emu, label: str):
+        btn = emu.d(text=label)
+        # The Encryption section sits below the new Local storage card. A single
+        # swipe is not reliable, so scroll and retry until the control is
+        # actually visible.
+        for _ in range(4):
+            if btn.wait(timeout=2.0):
+                btn.click()
+                time.sleep(1)
+                return
+            try:
+                emu.d.swipe(0.5, 0.75, 0.5, 0.15, duration=0.25)
+            except Exception:  # noqa: BLE001 - swipe is best-effort
+                pass
+            time.sleep(0.5)
+        if not btn.wait(timeout=2.0):
+            texts = TestEncryption._visible_texts(emu)
+            raise AssertionError(
+                f"{label} button not found on {emu.serial}; visible texts={texts}"
+            )
+        btn.click()
+        time.sleep(1)
+
+    @staticmethod
     def _enable_encryption(emu, passphrase: str):
         """Open Sync screen and enable encryption via the passphrase dialog.
 
@@ -124,13 +185,8 @@ class TestEncryption:
         OutlinedTextFields never receive IME keystrokes from uiautomator's
         send_keys, which left them empty and made Save a silent no-op.
         """
-        emu.open_settings()
-        emu.d(text="Sync").click()
-        time.sleep(1)
-        btn = emu.d(text="Enable Encryption")
-        assert btn.wait(timeout=10.0), "Enable Encryption button not found"
-        btn.click()
-        time.sleep(1)
+        TestEncryption._open_sync_screen(emu)
+        TestEncryption._open_passphrase_dialog(emu, "Enable Encryption")
 
         fields = emu.d(className="android.widget.EditText")
         assert len(fields) >= 2, "Passphrase dialog fields not found"
@@ -153,13 +209,8 @@ class TestEncryption:
         Same two-field dialog as enabling, confirmed with Save; the dialog only
         opens while encryption is already enabled.
         """
-        emu.open_settings()
-        emu.d(text="Sync").click()
-        time.sleep(1)
-        btn = emu.d(text="Change Passphrase")
-        assert btn.wait(timeout=10.0), "Change Passphrase button not found"
-        btn.click()
-        time.sleep(1)
+        TestEncryption._open_sync_screen(emu)
+        TestEncryption._open_passphrase_dialog(emu, "Change Passphrase")
 
         fields = emu.d(className="android.widget.EditText")
         assert len(fields) >= 2, "Passphrase dialog fields not found"

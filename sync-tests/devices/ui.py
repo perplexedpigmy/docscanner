@@ -213,6 +213,30 @@ class UiDevice:
         else:
             logger.warning("Import PDF button not found on %s (current=%s)", self.serial, self.d.app_current())
 
+    def debug_set_access(self, doc_id: str, at_ms: int) -> None:
+        self.adb.shell(
+            "am broadcast -n com.picpocket.app/.debug.TestSyncTriggerReceiver "
+            "-a com.picpocket.app.action.TEST_SET_ACCESS "
+            f"--es document_id {doc_id} --el at {int(at_ms)}",
+            timeout=10,
+        )
+
+    def debug_set_retention(self, days: int) -> None:
+        self.adb.shell(
+            "am broadcast -n com.picpocket.app/.debug.TestSyncTriggerReceiver "
+            "-a com.picpocket.app.action.TEST_SET_RETENTION "
+            f"--ei days {int(days)}",
+            timeout=10,
+        )
+
+    def debug_set_policy(self, doc_id: str, policy: str) -> None:
+        self.adb.shell(
+            "am broadcast -n com.picpocket.app/.debug.TestSyncTriggerReceiver "
+            "-a com.picpocket.app.action.TEST_SET_POLICY "
+            f"--es document_id {doc_id} --es policy {policy}",
+            timeout=10,
+        )
+
     def ensure_drive_configured(self, timeout: float = 120.0):
         self.open_app()
         time.sleep(1)

@@ -12,6 +12,7 @@ import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -32,7 +33,7 @@ class OcrManagerPdfTest {
 
     @Test
     fun runOcrRendersANativePdfPageBeforeRecognizing() = runBlocking {
-        val store = DocumentStore(ApplicationProvider.getApplicationContext<Application>())
+        val store = DocumentStore(ApplicationProvider.getApplicationContext<Application>(), Dispatchers.IO)
         val doc = store.createDocument("Doc").getOrThrow()
         val pdfFile = File(store.documentDir(doc.id), "source.pdf")
         PDDocument().use { pd ->

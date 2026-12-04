@@ -16,8 +16,15 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -50,6 +57,8 @@ class SyncManagerTest {
     private val syncSettings = mockk<SyncSettings>()
     private val context = mockk<Context>()
     private val syncMutex = mockk<SyncMutex>()
+    private val retentionManager = mockk<LocalRetentionManager>(relaxed = true)
+    private val contentPolicy = mockk<com.picpocket.app.data.store.DocumentContentPolicyStore>()
 
     private lateinit var syncManager: SyncManager
 
@@ -81,6 +90,8 @@ class SyncManagerTest {
         coEvery { syncMutex.heartbeat() } returns Unit
         coEvery { documentStore.metadataVersion(any()) } returns 0
         coEvery { documentStore.metadataPassphrase(any()) } returns 0
+        every { documentStore.isContentStashed(any()) } returns false
+        every { contentPolicy.policyFor(any()) } returns com.picpocket.app.data.model.LocalContentPolicy.AUTO
 
         syncManager = SyncManager(
             driveAuthManager,
@@ -98,6 +109,8 @@ class SyncManagerTest {
             retryHandler,
             syncSettings,
             syncMutex,
+            retentionManager,
+            contentPolicy,
             context,
         )
     }
@@ -431,5 +444,95 @@ class SyncManagerTest {
 
         coVerify { retryHandler.onFailure() }
         assertTrue(syncManager.syncState.value is SyncState.Error)
+    }
+
+    @Test
+    fun `cancelled sync releases the mutex and clears isSyncing`() = runBlocking {
+        coEvery { documentStore.listDocuments() } returns Result.success(emptyList())
+        coEvery { downloadEngine.listRemoteDocuments(any()) } returns emptyList()
+
+        val releaseStarted = CompletableDeferred<Unit>()
+        val releaseGate = CompletableDeferred<Unit>()
+        coEvery { syncMutex.release() } coAnswers {
+            releaseStarted.complete(Unit)
+            releaseGate.await()
+        }
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val job = scope.launch { syncManager.performSync() }
+        releaseStarted.await()
+
+        // Destroying the screen's ViewModel cancels the sync while the
+        // suspending SAF lock release is still running.
+        job.cancel()
+        releaseGate.complete(Unit)
+        job.join()
+
+        // The release must finish and isSyncing must be clear, or every later
+        // sync is rejected with "performSync: already syncing".
+        coEvery { syncMutex.release() } returns Unit
+        syncManager.performSync()
+
+        coVerify(exactly = 2) { syncMutex.acquire() }
+        scope.cancel()
+    }
+
+    @Test
+    fun `cloud-only reencrypt pulls, reencrypts, and restashes the document`() = runTest {
+        val d = doc("doc-1")
+        coEvery { documentStore.listDocuments() } returns Result.success(listOf(d))
+        coEvery { documentStore.metadataVersion("doc-1") } returns 1
+        coEvery { documentStore.metadataPassphrase("doc-1") } returns 0
+        every { localDriveIndex.passphraseCount } returns 1
+        every { documentStore.isContentStashed("doc-1") } returns true
+        val r = remote("doc-1", version = 1, metadata = d)
+        coEvery { downloadEngine.listRemoteDocuments(any()) } returns listOf(r)
+        coEvery { downloadEngine.pullDocument(any(), any()) } returns true
+        coEvery { uploadEngine.forceReEncryptDocument("doc-1") } returns true
+        coEvery { documentStore.stashContent("doc-1") } returns Result.success(1)
+
+        syncManager.performSync()
+
+        assertEquals(SyncState.Idle, syncManager.syncState.value)
+        coVerify { downloadEngine.pullDocument(r, any()) }
+        coVerify { uploadEngine.forceReEncryptDocument("doc-1") }
+        coVerify { documentStore.stashContent("doc-1") }
+    }
+
+    @Test
+    fun `sync downloads a pinned cloud-only doc`() = runTest {
+        val d = doc("doc-1")
+        coEvery { documentStore.listDocuments() } returns Result.success(listOf(d))
+        coEvery { documentStore.metadataVersion("doc-1") } returns 1
+        coEvery { documentStore.metadataPassphrase("doc-1") } returns 0
+        every { documentStore.isContentStashed("doc-1") } returns true
+        every { contentPolicy.policyFor("doc-1") } returns com.picpocket.app.data.model.LocalContentPolicy.PINNED
+        val r = remote("doc-1", version = 1, metadata = d)
+        coEvery { downloadEngine.listRemoteDocuments(any()) } returns listOf(r)
+        coEvery { downloadEngine.pullDocument(any(), any()) } returns true
+
+        syncManager.performSync()
+
+        assertEquals(SyncState.Idle, syncManager.syncState.value)
+        coVerify { downloadEngine.pullDocument(r, any()) }
+        coVerify(inverse = true) { downloadEngine.pullMetadataOnly(any()) }
+    }
+
+    @Test
+    fun `sync refreshes metadata only for a cloud-only doc`() = runTest {
+        val d = doc("doc-1")
+        coEvery { documentStore.listDocuments() } returns Result.success(listOf(d))
+        coEvery { documentStore.metadataVersion("doc-1") } returns 1
+        coEvery { documentStore.metadataPassphrase("doc-1") } returns 0
+        every { documentStore.isContentStashed("doc-1") } returns true
+        val r = remote("doc-1", version = 2, metadata = d)
+        coEvery { downloadEngine.listRemoteDocuments(any()) } returns listOf(r)
+        coEvery { downloadEngine.pullMetadataOnly(any()) } returns true
+
+        syncManager.performSync()
+
+        assertEquals(SyncState.Idle, syncManager.syncState.value)
+        coVerify { downloadEngine.pullMetadataOnly(r) }
+        coVerify(inverse = true) { downloadEngine.pullDocument(any(), any()) }
     }
 }

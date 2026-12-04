@@ -59,6 +59,8 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
             excludes += "/META-INF/DEPENDENCIES"
+            // MockK's JUnit 5 transitive jars each ship this file.
+            excludes += "META-INF/LICENSE.md"
         }
     }
 
@@ -164,6 +166,12 @@ dependencies {
     // Testing — Instrumentation tests
     androidTestImplementation("androidx.test.ext:junit:1.1.5")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.1")
+    androidTestImplementation("io.mockk:mockk-android:1.13.10") {
+        // The Android test APK only uses JUnit 4; MockK's JUnit 5 transitive
+        // jars collide on META-INF license files during packaging.
+        exclude(group = "org.junit.jupiter")
+        exclude(group = "org.junit.platform")
+    }
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("com.google.dagger:hilt-android-testing:2.50")
     androidTestImplementation("androidx.navigation:navigation-testing:2.7.7")

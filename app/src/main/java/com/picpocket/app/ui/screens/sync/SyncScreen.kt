@@ -3,6 +3,7 @@ package com.picpocket.app.ui.screens.sync
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Column
@@ -28,6 +29,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -63,6 +65,8 @@ fun SyncScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val actionState by viewModel.actionState.collectAsState()
+    var showFreeUpConfirm by remember { mutableStateOf(false) }
+    var showDisconnectConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.verifyConnection()
@@ -72,6 +76,12 @@ fun SyncScreen(
     val syncError = (state.syncState as? SyncState.Error)?.message
     LaunchedEffect(syncError) {
         syncError?.let { snackbarHostState.showSnackbar(it) }
+    }
+    LaunchedEffect(state.message) {
+        state.message?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.clearMessage()
+        }
     }
 
     val folderPickerLauncher = rememberLauncherForActivityResult(
@@ -182,7 +192,12 @@ fun SyncScreen(
                                     Text("Sync Now")
                                 }
                                 Spacer(Modifier.width(8.dp))
-                                OutlinedButton(onClick = { viewModel.disconnect() }) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (state.cloudOnlyCount > 0) showDisconnectConfirm = true
+                                        else viewModel.disconnect()
+                                    },
+                                ) {
                                     Text("Disconnect")
                                 }
                             }
@@ -193,6 +208,60 @@ fun SyncScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.padding(top = 4.dp),
                                 )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text("Local storage", style = MaterialTheme.typography.titleMedium)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "Keep downloaded pages on this device",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text("Remove local copies after", style = MaterialTheme.typography.bodyMedium)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            ) {
+                                listOf(
+                                    0 to "Off",
+                                    7 to "7 days",
+                                    30 to "30 days",
+                                    90 to "90 days",
+                                    365 to "1 year",
+                                ).forEach { (days, label) ->
+                                    FilterChip(
+                                        selected = state.retentionDays == days,
+                                        onClick = { viewModel.setRetentionDays(days) },
+                                        label = { Text(label) },
+                                        modifier = Modifier.padding(end = 8.dp),
+                                    )
+                                }
+                            }
+                            if (state.retentionDays == 0) {
+                                Text(
+                                    "Suggested: 30 days",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "${state.cloudOnlyCount} only on Drive · ${formatBytes(state.localBytes)} on this device",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { showFreeUpConfirm = true },
+                                enabled = state.syncEnabled && state.syncState !is SyncState.Syncing,
+                            ) {
+                                Text("Free up space now")
                             }
                         }
                     }
@@ -302,6 +371,59 @@ fun SyncScreen(
         }
         else -> {}
     }
+
+    if (showFreeUpConfirm) {
+        AlertDialog(
+            onDismissRequest = { showFreeUpConfirm = false },
+            title = { Text("Free up space?") },
+            text = {
+                Text(
+                    "Downloaded pages are removed from this device. Documents download again " +
+                        "when opened. Pinned and currently open documents are kept.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showFreeUpConfirm = false
+                    viewModel.freeUpSpaceNow()
+                }) { Text("Free up") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFreeUpConfirm = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showDisconnectConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDisconnectConfirm = false },
+            title = { Text("Disconnect sync?") },
+            text = {
+                Text(
+                    "${state.cloudOnlyCount} document(s) are only on Drive and will be " +
+                        "unavailable until you reconnect.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDisconnectConfirm = false
+                    viewModel.disconnect()
+                }) { Text("Disconnect") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDisconnectConfirm = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+private fun formatBytes(bytes: Long): String {
+    if (bytes < 1024) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024) return "%.1f KB".format(kb)
+    val mb = kb / 1024.0
+    if (mb < 1024) return "%.1f MB".format(mb)
+    return "%.1f GB".format(mb / 1024.0)
 }
 
 @Composable

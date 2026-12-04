@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.automirrored.filled.TextSnippet
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.TabUnselected
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SwapVert
@@ -86,6 +88,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -97,6 +100,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import com.picpocket.app.data.model.Document
+import com.picpocket.app.data.model.LocalContentPolicy
 import com.picpocket.app.data.model.Tag
 import com.picpocket.app.domain.export.PageSize
 import com.picpocket.app.R
@@ -825,6 +829,17 @@ private fun DocumentCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (!document.isContentLocal || document.contentPolicy == LocalContentPolicy.PINNED) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (!document.isContentLocal) {
+                            DocumentBadge(Icons.Default.Cloud, "On Drive")
+                        }
+                        if (document.contentPolicy == LocalContentPolicy.PINNED) {
+                            DocumentBadge(Icons.Default.Star, "Pinned")
+                        }
+                    }
+                }
                 if (tags.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -858,12 +873,43 @@ private fun DocumentCard(
 }
 
 @Composable
+private fun DocumentBadge(icon: ImageVector, text: String) {
+    Row(
+        modifier = Modifier
+            .background(
+                MaterialTheme.colorScheme.primaryContainer,
+                RoundedCornerShape(8.dp),
+            )
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            modifier = Modifier.size(12.dp),
+            tint = MaterialTheme.colorScheme.primary,
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+        )
+    }
+}
+
+@Composable
 private fun DocumentThumbnail(
     document: Document,
     load: suspend (Document) -> Bitmap?,
 ) {
-    val bitmap by produceState<Bitmap?>(initialValue = null, document.id, document.updatedAt) {
-        value = load(document)
+    val bitmap by produceState<Bitmap?>(
+        initialValue = null,
+        document.id,
+        document.updatedAt,
+        document.isContentLocal,
+    ) {
+        value = if (document.isContentLocal) load(document) else null
     }
     Box(
         modifier = Modifier
@@ -880,6 +926,13 @@ private fun DocumentThumbnail(
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
+            )
+        } else if (!document.isContentLocal) {
+            Icon(
+                Icons.Default.Cloud,
+                contentDescription = "On Drive",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(28.dp),
             )
         } else {
             Image(

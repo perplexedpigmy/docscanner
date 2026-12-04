@@ -178,6 +178,39 @@ def verify_saf_provider(serial: str):
         raise RuntimeError("Nextcloud DocumentsProvider not found in package dump")
 
 
+def _wait_for_snapshot(snapshot_dir: Path, timeout: int = 180) -> int:
+    """Wait until ram.bin is written and stable; return its size in bytes.
+
+    `adb emu avd snapshot save` can return before the multi-GB RAM image is
+    durable. The old code killed the emulator immediately, which is how a
+    11-byte snapshot.pb with no ram.bin was produced.
+    """
+    deadline = time.time() + timeout
+    last_size = -1
+    stable = 0
+    while time.time() < deadline:
+        ram = snapshot_dir / "ram.bin"
+        pb = snapshot_dir / "snapshot.pb"
+        size = ram.stat().st_size if ram.is_file() else 0
+        if size > 100 * 1024 * 1024 and pb.is_file() and pb.stat().st_size > 0:
+            if size == last_size:
+                stable += 1
+                if stable >= 2:
+                    return size
+            else:
+                last_size = size
+                stable = 0
+        else:
+            last_size = -1
+            stable = 0
+        time.sleep(2)
+    raise RuntimeError(
+        f"Snapshot in {snapshot_dir} did not finish writing (ram.bin missing "
+        f"or shorter than 100 MB). Re-run create_snapshot.py; do not kill the "
+        f"emulator while the save is in progress."
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description="Bake a configured emulator snapshot for an AVD.")
     parser.add_argument("--avd", default="testPixel7", help="AVD name to bake (default: testPixel7)")
@@ -247,8 +280,9 @@ def main():
         time.sleep(1)
 
         print(f"[9/9] Saving snapshot as {snapshot}...")
-        adb(serial, "emu", "avd", "snapshot", "save", snapshot, timeout=30)
-        print("  Snapshot saved!")
+        adb(serial, "emu", "avd", "snapshot", "save", snapshot, timeout=180)
+        size = _wait_for_snapshot(snapshot_dir)
+        print(f"  Snapshot saved ({size / 1024 / 1024:.0f} MB RAM image)")
 
         print("\n=== Snapshot creation complete! ===")
         if snapshot_dir.exists():

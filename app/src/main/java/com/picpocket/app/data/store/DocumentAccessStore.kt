@@ -26,9 +26,13 @@ class DocumentAccessStore @Inject constructor(
     fun snapshot(): Map<DocumentId, Long> = _timestamps.value
 
     fun touch(documentId: DocumentId) {
-        val now = System.currentTimeMillis()
-        prefs.edit().putLong(documentId, now).apply()
-        _timestamps.value = _timestamps.value + (documentId to now)
+        setTimestamp(documentId, System.currentTimeMillis())
+    }
+
+    /** Test/debug hook: set an exact content-use time. */
+    fun setTimestamp(documentId: DocumentId, timestamp: Long) {
+        prefs.edit().putLong(documentId, timestamp).apply()
+        _timestamps.value = _timestamps.value + (documentId to timestamp)
     }
 
     fun remove(documentIds: Collection<DocumentId>) {

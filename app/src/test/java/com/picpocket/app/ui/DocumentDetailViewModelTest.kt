@@ -9,6 +9,10 @@ import com.picpocket.app.data.workflow.WorkflowActivity
 import com.picpocket.app.data.workflow.WorkflowActivityBus
 import com.picpocket.app.domain.storage.FakeFolderWriter
 import com.picpocket.app.domain.workflow.model.RunStatus
+import com.picpocket.app.drive.sync.DocumentUsageTracker
+import com.picpocket.app.drive.sync.SyncManager
+import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.mockk
 import com.picpocket.app.domain.ocr.FakeOcrEngine
 import com.picpocket.app.domain.ocr.OcrManager
@@ -47,6 +51,7 @@ class DocumentDetailViewModelTest {
     private lateinit var folderWriter: FakeFolderWriter
     private var documentId: String = ""
     private lateinit var scannerManager: ScannerManager
+    private lateinit var syncManager: SyncManager
 
     @Before
     fun setUp() = runTest(coroutineRule.dispatcher) {
@@ -55,8 +60,9 @@ class DocumentDetailViewModelTest {
         repo.addPage(documentId, "content://page1.jpg")
         repo.addPage(documentId, "content://page2.jpg")
         val app = RuntimeEnvironment.getApplication() as Application
-        val store = DocumentStore(app)
+        val store = DocumentStore(app, coroutineRule.dispatcher)
         scannerManager = mockk(relaxed = true)
+        syncManager = mockk(relaxed = true)
         activityBus = WorkflowActivityBus()
         folderWriter = FakeFolderWriter()
         viewModel = DocumentDetailViewModel(
@@ -67,8 +73,27 @@ class DocumentDetailViewModelTest {
             OcrManager(FakeOcrEngine(), store),
             scannerManager,
             folderWriter,
+            syncManager,
+            DocumentUsageTracker(),
             activityBus = activityBus,
         )
+    }
+
+    @Test
+    fun `a cloud-only document downloads its content on open`() = runTest {
+        repo.setContentLocalForTest(documentId, false)
+        coEvery { syncManager.ensureContentLocal(documentId) } coAnswers {
+            repo.setContentLocalForTest(documentId, true)
+            Result.success(Unit)
+        }
+
+        viewModel.loadDocument(documentId)
+        coroutineRule.dispatcher.scheduler.advanceUntilIdle()
+
+        assertFalse(viewModel.uiState.value.contentLoading)
+        assertNull(viewModel.uiState.value.contentError)
+        coVerify(exactly = 1) { syncManager.ensureContentLocal(documentId) }
+        assertTrue(viewModel.uiState.value.document?.isContentLocal == true)
     }
 
     @Test
