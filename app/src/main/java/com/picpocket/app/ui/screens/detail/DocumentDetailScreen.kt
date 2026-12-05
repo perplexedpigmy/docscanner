@@ -81,6 +81,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.SubcomposeAsyncImage
 import androidx.compose.ui.unit.dp
@@ -240,7 +241,7 @@ fun DocumentDetailScreen(
                             }
                             if (contentPolicy == LocalContentPolicy.STASHED) {
                                 DropdownMenuItem(
-                                    text = { Text("Remove cloud-only") },
+                                    text = { Text("Use automatic storage") },
                                     onClick = {
                                         viewModel.hideOverflowMenu()
                                         viewModel.removeStash()
@@ -250,8 +251,22 @@ fun DocumentDetailScreen(
                                     },
                                 )
                             } else if (contentLocal) {
+                                val canStash = state.syncConfigured && !state.syncExcluded
                                 DropdownMenuItem(
-                                    text = { Text("Remove download") },
+                                    text = {
+                                        Column {
+                                            Text("Remove from this device")
+                                            if (!canStash) {
+                                                Text(
+                                                    if (!state.syncConfigured) "Set up sync first"
+                                                    else "Excluded from sync",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                    },
+                                    enabled = canStash,
                                     onClick = {
                                         viewModel.hideOverflowMenu()
                                         viewModel.stashDocument()
@@ -362,6 +377,15 @@ fun DocumentDetailScreen(
                     .padding(16.dp),
             ) {
                 state.document?.let { doc ->
+                    if (contentPolicy == LocalContentPolicy.PINNED ||
+                        contentPolicy == LocalContentPolicy.STASHED ||
+                        !contentLocal
+                    ) {
+                        StorageStatusChip(
+                            pinned = contentPolicy == LocalContentPolicy.PINNED && contentLocal,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                    }
                     if (state.showInfoPane) {
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp)) {
@@ -398,6 +422,19 @@ fun DocumentDetailScreen(
                                         MaterialTheme.colorScheme.onSurface
                                     else
                                         MaterialTheme.colorScheme.tertiary,
+                                )
+                                Text(
+                                    when {
+                                        !contentLocal ->
+                                            "Storage: Cloud only — not downloaded"
+                                        contentPolicy == LocalContentPolicy.PINNED ->
+                                            "Storage: Pinned — kept on this device"
+                                        contentPolicy == LocalContentPolicy.STASHED ->
+                                            "Storage: Cloud only — downloads when opened"
+                                        else ->
+                                            "Storage: On this device — automatic retention may remove it"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
                                 )
                                 if (state.documentTags.isNotEmpty()) {
                                     Spacer(Modifier.height(8.dp))
@@ -973,6 +1010,40 @@ private fun PageThumbnail(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun StorageStatusChip(pinned: Boolean) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(20.dp)
+                .background(
+                    color = if (pinned) Color.Black.copy(alpha = 0.55f)
+                    else MaterialTheme.colorScheme.primary,
+                    shape = CircleShape,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (pinned) Icons.Default.Star else Icons.Default.Cloud,
+                contentDescription = null,
+                tint = if (pinned) Color(0xFFFFC107) else MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.size(12.dp),
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            if (pinned) "Pinned" else "Cloud only",
+            style = MaterialTheme.typography.labelLarge,
+        )
     }
 }
 

@@ -24,9 +24,15 @@ class SyncSettings @Inject constructor(
         get() = prefs.getInt(KEY_LOCAL_RETENTION_DAYS, 0)
         set(value) = prefs.edit().putInt(KEY_LOCAL_RETENTION_DAYS, value.coerceAtLeast(0)).apply()
 
+    /** Epoch millis of the last fully successful sync; 0 when never synced. */
+    var lastSyncedAt: Long
+        get() = prefs.getLong(KEY_LAST_SYNCED_AT, 0L)
+        set(value) = prefs.edit().putLong(KEY_LAST_SYNCED_AT, value).apply()
+
     companion object {
         private const val KEY_SYNC_ENABLED = "sync_enabled"
         private const val KEY_SYNC_INTERVAL = "sync_interval_hours"
         private const val KEY_LOCAL_RETENTION_DAYS = "local_retention_days"
+        private const val KEY_LAST_SYNCED_AT = "last_synced_at"
     }
 }

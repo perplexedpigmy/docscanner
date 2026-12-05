@@ -24,6 +24,8 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DevicesOther
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -44,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -52,24 +55,35 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.picpocket.app.drive.SyncState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SyncScreen(
     onNavigateBack: () -> Unit,
-    onSyncSetupClick: () -> Unit = {},
+    onJoinSetupClick: () -> Unit = {},
+    onShareSetupClick: () -> Unit = {},
     viewModel: SyncViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
     val actionState by viewModel.actionState.collectAsState()
     var showFreeUpConfirm by remember { mutableStateOf(false) }
     var showDisconnectConfirm by remember { mutableStateOf(false) }
+    var showSwitchWarning by remember { mutableStateOf(false) }
+    var showSetupChoice by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        viewModel.verifyConnection()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) viewModel.verifyConnection()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -115,25 +129,63 @@ fun SyncScreen(
                     CircularProgressIndicator()
                 }
                 is ConnectionState.Disconnected -> {
-                    Spacer(Modifier.height(32.dp))
-                    Text(
-                        "Select a folder to sync your documents across devices.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    Button(
-                        onClick = { folderPickerLauncher.launch(null) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Default.Cloud, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Select Folder")
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text("Set up sync", style = MaterialTheme.typography.titleMedium)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "Join an existing setup, or start a new sync on this device. " +
+                                    "These are alternative ways to configure the same sync folder.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            Button(
+                                onClick = onJoinSetupClick,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Default.DevicesOther, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Join existing setup")
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "Scan or paste the setup code from another device.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            OutlinedButton(
+                                onClick = { folderPickerLauncher.launch(null) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Default.Cloud, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Configure manually")
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "Choose a folder on this device. Sync turns on and the first " +
+                                    "sync starts immediately.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
-                    Spacer(Modifier.height(16.dp))
-                    SyncSetupEntryCard(onClick = onSyncSetupClick)
                 }
                 is ConnectionState.Connected -> {
+                    SyncSetupStatusCard(
+                        state = state,
+                        onShare = onShareSetupClick,
+                        onChangeSetup = {
+                            if (state.localDocumentCount > 0) showSwitchWarning = true
+                            else showSetupChoice = true
+                        },
+                        onTogglePassphrase = viewModel::togglePassphraseVisibility,
+                    )
+
+                    Spacer(Modifier.height(16.dp))
+
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -144,16 +196,7 @@ fun SyncScreen(
                                     modifier = Modifier.size(24.dp),
                                 )
                                 Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text("Drive", style = MaterialTheme.typography.titleMedium)
-                                    if (state.folderName.isNotBlank()) {
-                                        Text(
-                                            state.folderName,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
+                                Text("Sync", style = MaterialTheme.typography.titleMedium)
                             }
                             Spacer(Modifier.height(12.dp))
                             Row(
@@ -340,9 +383,6 @@ fun SyncScreen(
                         }
                     }
 
-                    Spacer(Modifier.height(16.dp))
-
-                    SyncSetupEntryCard(onClick = onSyncSetupClick)
                 }
             }
         }
@@ -415,6 +455,136 @@ fun SyncScreen(
             },
         )
     }
+
+    if (showSwitchWarning) {
+        AlertDialog(
+            onDismissRequest = { showSwitchWarning = false },
+            title = { Text("Change sync setup?") },
+            text = {
+                Text(
+                    "This device has ${state.localDocumentCount} local document(s). They will " +
+                        "be uploaded to the new sync folder. The current remote folder is left " +
+                        "untouched.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showSwitchWarning = false
+                    showSetupChoice = true
+                }) { Text("Continue") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSwitchWarning = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showSetupChoice) {
+        AlertDialog(
+            onDismissRequest = { showSetupChoice = false },
+            title = { Text("Change sync setup") },
+            text = {
+                Column {
+                    Text("Choose how this device should connect.")
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = {
+                            showSetupChoice = false
+                            onJoinSetupClick()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Join existing setup") }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            showSetupChoice = false
+                            folderPickerLauncher.launch(null)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Configure manually") }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSetupChoice = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SyncSetupStatusCard(
+    state: SyncUiState,
+    onShare: () -> Unit,
+    onChangeSetup: () -> Unit,
+    onTogglePassphrase: () -> Unit,
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text("Sync setup", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            StatusRow("Folder", state.folderName.ifBlank { "Not configured" })
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Passphrase",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    when {
+                        state.passphrase.isNullOrBlank() -> "Not set"
+                        state.passphraseVisible -> state.passphrase
+                        else -> "••••••••"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (!state.passphrase.isNullOrBlank()) {
+                    IconButton(onClick = onTogglePassphrase) {
+                        Icon(
+                            if (state.passphraseVisible) Icons.Default.VisibilityOff
+                            else Icons.Default.Visibility,
+                            contentDescription = if (state.passphraseVisible) "Hide passphrase" else "Show passphrase",
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+            StatusRow("Last synced", formatLastSync(state.lastSyncedAt))
+            Spacer(Modifier.height(8.dp))
+            Row {
+                OutlinedButton(onClick = onShare) { Text("Share setup") }
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(onClick = onChangeSetup) { Text("Change setup") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(value, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+    }
+}
+
+private fun formatLastSync(timestamp: Long): String {
+    if (timestamp <= 0L) return "Never"
+    return java.text.DateFormat.getDateTimeInstance(
+        java.text.DateFormat.MEDIUM,
+        java.text.DateFormat.SHORT,
+    ).format(java.util.Date(timestamp))
 }
 
 private fun formatBytes(bytes: Long): String {
@@ -562,32 +732,4 @@ private fun EncryptionSection(
     }
 }
 
-@Composable
-private fun SyncSetupEntryCard(onClick: () -> Unit) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-    ) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                Icons.Default.DevicesOther,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(24.dp),
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Share or scan setup", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Join this sync on another device",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
+

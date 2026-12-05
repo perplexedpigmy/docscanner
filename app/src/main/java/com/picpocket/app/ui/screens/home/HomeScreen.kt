@@ -88,7 +88,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -829,17 +828,6 @@ private fun DocumentCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (!document.isContentLocal || document.contentPolicy == LocalContentPolicy.PINNED) {
-                    Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (!document.isContentLocal) {
-                            DocumentBadge(Icons.Default.Cloud, "On Drive")
-                        }
-                        if (document.contentPolicy == LocalContentPolicy.PINNED) {
-                            DocumentBadge(Icons.Default.Star, "Pinned")
-                        }
-                    }
-                }
                 if (tags.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -873,32 +861,6 @@ private fun DocumentCard(
 }
 
 @Composable
-private fun DocumentBadge(icon: ImageVector, text: String) {
-    Row(
-        modifier = Modifier
-            .background(
-                MaterialTheme.colorScheme.primaryContainer,
-                RoundedCornerShape(8.dp),
-            )
-            .padding(horizontal = 7.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            icon,
-            contentDescription = null,
-            modifier = Modifier.size(12.dp),
-            tint = MaterialTheme.colorScheme.primary,
-        )
-        Spacer(Modifier.width(4.dp))
-        Text(
-            text,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary,
-        )
-    }
-}
-
-@Composable
 private fun DocumentThumbnail(
     document: Document,
     load: suspend (Document) -> Bitmap?,
@@ -911,6 +873,8 @@ private fun DocumentThumbnail(
     ) {
         value = if (document.isContentLocal) load(document) else null
     }
+    val pinned = document.contentPolicy == LocalContentPolicy.PINNED && document.isContentLocal
+    val cloudOnly = document.contentPolicy == LocalContentPolicy.STASHED || !document.isContentLocal
     Box(
         modifier = Modifier
             .size(width = 56.dp, height = 72.dp)
@@ -940,6 +904,33 @@ private fun DocumentThumbnail(
                 contentDescription = null,
                 modifier = Modifier.size(44.dp),
             )
+        }
+        if (pinned || cloudOnly) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(4.dp)
+                    .size(20.dp)
+                    .background(
+                        color = if (pinned) Color.Black.copy(alpha = 0.55f)
+                        else MaterialTheme.colorScheme.primary,
+                        shape = CircleShape,
+                    )
+                    .border(
+                        1.dp,
+                        if (pinned) Color.White.copy(alpha = 0.85f)
+                        else MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                        CircleShape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (pinned) Icons.Default.Star else Icons.Default.Cloud,
+                    contentDescription = if (pinned) "Pinned" else "Cloud only",
+                    tint = if (pinned) Color(0xFFFFC107) else MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(12.dp),
+                )
+            }
         }
     }
 }

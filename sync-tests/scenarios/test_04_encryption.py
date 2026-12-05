@@ -129,16 +129,21 @@ class TestEncryption:
 
         open_settings() can fail silently and the Settings row can be tapped
         before it renders, leaving the caller on the wrong screen with no
-        Encryption section. Confirm the Sync screen is really up (its "Sync
-        Now" button) before looking for encryption controls.
+        Encryption section. Confirm the Sync screen is really up by checking
+        its top-of-screen status card, which is always visible; "Sync Now"
+        sits lower and can require scrolling.
         """
         for attempt in range(1, 4):
             if emu.open_settings():
                 row = emu.d(text="Sync")
                 if row.wait(timeout=5.0):
                     row.click()
-                    if emu.d(text="Sync Now").wait(timeout=10.0):
-                        return
+                    deadline = time.time() + 10.0
+                    while time.time() < deadline:
+                        if (emu.d(text="Sync setup").exists
+                                or emu.d(text="Set up sync").exists):
+                            return
+                        time.sleep(0.5)
             logger.warning(
                 "Sync screen did not open on %s (attempt %d/3); retrying",
                 emu.serial, attempt,
@@ -152,26 +157,38 @@ class TestEncryption:
     @staticmethod
     def _open_passphrase_dialog(emu, label: str):
         btn = emu.d(text=label)
-        # The Encryption section sits below the new Local storage card. A single
-        # swipe is not reliable, so scroll and retry until the control is
-        # actually visible.
-        for _ in range(4):
-            if btn.wait(timeout=2.0):
+        if btn.wait(timeout=1.0):
+            btn.click()
+            time.sleep(1)
+            return
+        # The Sync screen has a vertical page scroll plus a horizontal
+        # retention-chip row. Try each scrollable so we do not scroll the
+        # horizontal row (or overshoot the encryption buttons) and miss them.
+        for scrollable in emu.d(scrollable=True):
+            try:
+                scrollable.scroll.to(text=label)
+            except Exception:  # noqa: BLE001 - wrong container, try the next
+                continue
+            if btn.wait(timeout=1.0):
+                btn.click()
+                time.sleep(1)
+                return
+        # Fallback: short swipes, checking after each so we do not jump past
+        # the encryption card to Sync Management.
+        for _ in range(8):
+            if btn.wait(timeout=1.0):
                 btn.click()
                 time.sleep(1)
                 return
             try:
-                emu.d.swipe(0.5, 0.75, 0.5, 0.15, duration=0.25)
+                emu.d.swipe(0.5, 0.65, 0.5, 0.45, duration=0.2)
             except Exception:  # noqa: BLE001 - swipe is best-effort
                 pass
-            time.sleep(0.5)
-        if not btn.wait(timeout=2.0):
-            texts = TestEncryption._visible_texts(emu)
-            raise AssertionError(
-                f"{label} button not found on {emu.serial}; visible texts={texts}"
-            )
-        btn.click()
-        time.sleep(1)
+            time.sleep(0.4)
+        texts = TestEncryption._visible_texts(emu)
+        raise AssertionError(
+            f"{label} button not found on {emu.serial}; visible texts={texts}"
+        )
 
     @staticmethod
     def _enable_encryption(emu, passphrase: str):

@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -75,10 +76,16 @@ import com.picpocket.app.drive.sync.DeviceInfo
 import com.picpocket.app.util.QrCodeGenerator
 import java.util.concurrent.Executors
 
+enum class SetupMode {
+    JOIN,
+    SHARE,
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SyncSetupScreen(
     onNavigateBack: () -> Unit,
+    mode: SetupMode = SetupMode.JOIN,
     viewModel: SyncSetupViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -90,6 +97,9 @@ fun SyncSetupScreen(
             viewModel.consumeMessage()
         }
     }
+    LaunchedEffect(state.setupComplete) {
+        if (state.setupComplete) onNavigateBack()
+    }
 
     val folderPicker = rememberLauncherForActivityResult(OpenDocumentTreeAt()) { uri ->
         viewModel.applyFolder(uri)
@@ -100,6 +110,7 @@ fun SyncSetupScreen(
 
     SyncSetupContent(
         state = state,
+        mode = mode,
         onNavigateBack = onNavigateBack,
         snackbarHostState = snackbarHostState,
         onPasteChange = viewModel::onPastedCodeChange,
@@ -113,6 +124,7 @@ fun SyncSetupScreen(
 @Composable
 fun SyncSetupContent(
     state: SyncSetupUiState,
+    mode: SetupMode = SetupMode.JOIN,
     onNavigateBack: () -> Unit,
     onPasteChange: (String) -> Unit,
     onApplyPasted: () -> Unit,
@@ -141,19 +153,43 @@ fun SyncSetupContent(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text("This Device", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(4.dp))
-                        Text(state.localDeviceName, style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            "ID: ${state.localDeviceId.take(8)}...",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Row {
+            if (state.phase == SetupPhase.CONFIRMING_FOLDER ||
+                state.phase == SetupPhase.STARTING_SYNC
+            ) {
+                item {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                if (state.phase == SetupPhase.CONFIRMING_FOLDER) {
+                                    "Setup code read. Confirm the folder access in the picker."
+                                } else {
+                                    "Starting the first sync…"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (mode == SetupMode.SHARE) {
+                item {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text("This Device", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(4.dp))
+                            Text(state.localDeviceName, style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "ID: ${state.localDeviceId.take(8)}...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(12.dp))
                             OutlinedButton(
                                 onClick = { showShareQr = true },
                                 enabled = state.shareCode != null,
@@ -163,77 +199,80 @@ fun SyncSetupContent(
                                 Spacer(Modifier.width(4.dp))
                                 Text("Share setup")
                             }
-                            Spacer(Modifier.width(8.dp))
-                            OutlinedButton(
-                                onClick = { showScan = true },
-                                modifier = Modifier.testTag("scan_setup"),
-                            ) {
-                                Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Scan setup")
+                            if (state.shareCode == null) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    "Configure a sync folder on the Sync screen to share a setup code.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
-                        if (state.shareCode == null) {
-                            Spacer(Modifier.height(8.dp))
+                    }
+                }
+
+                if (state.pairedDevices.isEmpty()) {
+                    item {
+                        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
                             Text(
-                                "Configure a sync folder on the Sync screen to share a setup code.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                "No paired devices",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
                             )
                         }
                     }
+                } else {
+                    item {
+                        Text(
+                            "Paired Devices (${state.pairedDevices.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    items(state.pairedDevices.entries.toList(), key = { it.key }) { (deviceId, info) ->
+                        PairedDeviceCard(deviceId = deviceId, info = info, onUnpair = { onUnpair(deviceId) })
+                    }
                 }
             }
 
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text("Join another device", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Scan the other device's setup code, or paste it below.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = state.pastedCode,
-                            onValueChange = onPasteChange,
-                            label = { Text("Setup code") },
-                            modifier = Modifier.fillMaxWidth().testTag("pasted_code"),
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Button(
-                            onClick = onApplyPasted,
-                            enabled = state.pastedCode.isNotBlank(),
-                            modifier = Modifier.testTag("apply_code"),
-                        ) {
-                            Text("Apply")
+            if (mode == SetupMode.JOIN) {
+                item {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text("Join existing sync", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "Scan the other device's setup code, or paste it below. " +
+                                    "You will confirm access to the folder next.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Button(
+                                onClick = { showScan = true },
+                                modifier = Modifier.fillMaxWidth().testTag("scan_setup"),
+                            ) {
+                                Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Scan setup code")
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            OutlinedTextField(
+                                value = state.pastedCode,
+                                onValueChange = onPasteChange,
+                                label = { Text("Setup code") },
+                                modifier = Modifier.fillMaxWidth().testTag("pasted_code"),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = onApplyPasted,
+                                enabled = state.pastedCode.isNotBlank(),
+                                modifier = Modifier.testTag("apply_code"),
+                            ) {
+                                Text("Apply")
+                            }
                         }
                     }
-                }
-            }
-
-            if (state.pairedDevices.isEmpty()) {
-                item {
-                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
-                        Text(
-                            "No paired devices",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
-                        )
-                    }
-                }
-            } else {
-                item {
-                    Text(
-                        "Paired Devices (${state.pairedDevices.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                items(state.pairedDevices.entries.toList(), key = { it.key }) { (deviceId, info) ->
-                    PairedDeviceCard(deviceId = deviceId, info = info, onUnpair = { onUnpair(deviceId) })
                 }
             }
         }

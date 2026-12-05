@@ -27,11 +27,13 @@ class DocumentContentPolicyStore @Inject constructor(
         _policies.value[documentId] ?: LocalContentPolicy.AUTO
 
     fun setPolicy(documentId: DocumentId, policy: LocalContentPolicy) {
+        // Policy changes are rare and must survive an app kill, so use a
+        // synchronous commit instead of apply().
         if (policy == LocalContentPolicy.AUTO) {
-            prefs.edit().remove(KEY_PREFIX + documentId).apply()
+            prefs.edit().remove(KEY_PREFIX + documentId).commit()
             _policies.value = _policies.value - documentId
         } else {
-            prefs.edit().putString(KEY_PREFIX + documentId, policy.name).apply()
+            prefs.edit().putString(KEY_PREFIX + documentId, policy.name).commit()
             _policies.value = _policies.value + (documentId to policy)
         }
     }
@@ -40,7 +42,7 @@ class DocumentContentPolicyStore @Inject constructor(
         if (documentIds.isEmpty()) return
         val editor = prefs.edit()
         documentIds.forEach { editor.remove(KEY_PREFIX + it) }
-        editor.apply()
+        editor.commit()
         _policies.value = _policies.value - documentIds.toSet()
     }
 

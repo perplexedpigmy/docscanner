@@ -86,6 +86,7 @@ data class DetailUiState(
     val pendingRescanIntentSender: IntentSender? = null,
     val ocrRunning: Boolean = false,
     val syncExcluded: Boolean = false,
+    val syncConfigured: Boolean = false,
     val showCollateDialog: Boolean = false,
     val collateSelection: Set<Int> = emptySet(),
     val collateOrder: List<Int> = emptyList(),
@@ -214,7 +215,12 @@ class DocumentDetailViewModel @Inject constructor(
         }
         viewModelScope.launch {
             val doc = documentStore.readMetadata(documentId).getOrNull()
-            _uiState.update { it.copy(syncExcluded = doc?.syncExclude ?: false) }
+            _uiState.update {
+                it.copy(
+                    syncExcluded = doc?.syncExclude ?: false,
+                    syncConfigured = syncManager.isSyncConfigured(),
+                )
+            }
         }
     }
 
@@ -245,8 +251,11 @@ class DocumentDetailViewModel @Inject constructor(
         viewModelScope.launch {
             repository.setContentPolicy(documentId, LocalContentPolicy.PINNED)
             val result = syncManager.ensureContentLocal(documentId)
-            result.exceptionOrNull()?.let {
-                _messages.emit("Pinned, but download failed: ${it.message}")
+            val error = result.exceptionOrNull()
+            if (error != null) {
+                _messages.emit("Pinned, but download failed: ${error.message}")
+            } else {
+                _messages.emit("Kept on device")
             }
         }
     }
@@ -267,8 +276,12 @@ class DocumentDetailViewModel @Inject constructor(
             syncManager.performSync()
             val removed = documentStore.isContentStashed(documentId)
             _messages.emit(
-                if (removed) "Local copy removed"
-                else "Will remove the local copy after the next successful sync",
+                when {
+                    removed -> "Local copy removed"
+                    usageTracker.isActive(documentId) ->
+                        "Local copy will be removed after you leave this document"
+                    else -> "Will remove the local copy after the next successful sync"
+                },
             )
         }
     }
@@ -278,7 +291,7 @@ class DocumentDetailViewModel @Inject constructor(
         if (documentId.isEmpty()) return
         viewModelScope.launch {
             repository.setContentPolicy(documentId, LocalContentPolicy.AUTO)
-            _messages.emit("Local retention policy restored")
+            _messages.emit("Automatic storage restored")
         }
     }
 
@@ -287,6 +300,7 @@ class DocumentDetailViewModel @Inject constructor(
         if (documentId.isEmpty()) return
         viewModelScope.launch {
             repository.setContentPolicy(documentId, LocalContentPolicy.AUTO)
+            _messages.emit("No longer kept on device")
         }
     }
 

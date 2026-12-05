@@ -58,12 +58,15 @@ def _open_share_and_read_code(emu) -> str:
     emu.open_settings()
     emu.d(text="Sync").click()
     time.sleep(1)
-    entry = emu.d(text="Share or scan setup")
-    assert entry.wait(timeout=10.0), "Sync setup entry not found"
-    entry.click()
-    time.sleep(1)
     share = emu.d(text="Share setup")
     assert share.wait(timeout=10.0), "Share setup button not found"
+    share.click()
+    time.sleep(2)
+    # The Sync screen opens the share setup screen. Its own "Share setup"
+    # button opens the QR/text code sheet.
+    assert emu.d(text="This Device").wait(timeout=10.0), "Share setup screen not shown"
+    share = emu.d(text="Share setup")
+    assert share.wait(timeout=10.0), "Share setup screen button not found"
     share.click()
     time.sleep(1)
     code = emu.d(textStartsWith="picpocket-sync:")
@@ -75,11 +78,11 @@ def _apply_setup_code(emu, code: str) -> None:
     emu.open_settings()
     emu.d(text="Sync").click()
     time.sleep(1)
-    entry = emu.d(text="Share or scan setup")
-    assert entry.wait(timeout=10.0), "Sync setup entry not found on B"
+    entry = emu.d(text="Join existing setup")
+    assert entry.wait(timeout=10.0), "Join entry not found on B"
     entry.click()
     # Wait for the setup screen and its paste field to compose.
-    assert emu.d(text="Join another device").wait(timeout=10.0), "Sync setup screen not shown on B"
+    assert emu.d(text="Join existing sync").wait(timeout=10.0), "Sync setup screen not shown on B"
     fields = None
     deadline = time.time() + 10.0
     while time.time() < deadline:

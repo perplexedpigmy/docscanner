@@ -14,6 +14,7 @@ from devices.tracing import (
     wait_for_pattern_with_false_mutex_retry,
 )
 from scenarios._integrity import assert_drive_verified, wait_for_metadata
+from scenarios import test_04_encryption as enc
 
 logger = logging.getLogger(__name__)
 
@@ -147,14 +148,9 @@ class TestPassphraseChange:
         Fields are filled with set_text: Compose OutlinedTextFields never
         receive IME keystrokes from uiautomator's send_keys.
         """
-        emu.open_settings()
-        emu.d(text="Sync").click()
-        time.sleep(1)
         label = "Enable Encryption" if enable else "Change Passphrase"
-        btn = emu.d(text=label)
-        assert btn.wait(timeout=10.0), f"{label} button not found"
-        btn.click()
-        time.sleep(1)
+        enc.TestEncryption._open_sync_screen(emu)
+        enc.TestEncryption._open_passphrase_dialog(emu, label)
 
         fields = emu.d(className="android.widget.EditText")
         assert len(fields) >= 2, "Passphrase dialog fields not found"

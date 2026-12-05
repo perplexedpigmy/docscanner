@@ -8,6 +8,7 @@ import android.provider.Settings
 import com.picpocket.app.debug.Category
 import com.picpocket.app.debug.Tracing
 import com.picpocket.app.data.model.LocalContentPolicy
+import com.picpocket.app.di.ApplicationScope
 import com.picpocket.app.data.repository.DocumentRepository
 import com.picpocket.app.data.store.DocumentContentPolicyStore
 import com.picpocket.app.data.store.DocumentStore
@@ -19,6 +20,7 @@ import com.picpocket.app.drive.EncryptionManager
 import com.picpocket.app.drive.PassphraseStore
 import com.picpocket.app.drive.SyncState
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
@@ -53,6 +55,7 @@ class SyncManager @Inject constructor(
     private val syncMutex: SyncMutex,
     private val retentionManager: LocalRetentionManager,
     private val contentPolicy: DocumentContentPolicyStore,
+    @ApplicationScope private val appScope: CoroutineScope,
     @ApplicationContext private val context: Context,
 ) {
     private val _syncState = MutableStateFlow<SyncState>(SyncState.Idle)
@@ -61,6 +64,15 @@ class SyncManager @Inject constructor(
     private var isSyncing = false
 
     fun isSyncConfigured(): Boolean = syncSettings.syncEnabled && localDriveIndex.hasValidFolder()
+
+    /**
+     * Starts a sync that outlives the triggering screen. UI actions, setup and
+     * the join flow must use this instead of a ViewModel-scoped performSync.
+     */
+    fun startSync(forceEvict: Boolean = false) {
+        retryHandler.reset()
+        appScope.launch { performSync(forceEvict = forceEvict) }
+    }
 
     /** Serializes local page-file writes between a full sync, on-demand pulls and stashing. */
     private val localContentMutex = Mutex()
@@ -182,6 +194,7 @@ class SyncManager @Inject constructor(
                     _syncState.value = SyncState.Error(failure)
                     return@coroutineScope
                 }
+                syncSettings.lastSyncedAt = System.currentTimeMillis()
                 _syncState.value = SyncState.Idle
                 Tracing.d(Category.DRIVE_API, TAG, "performSync: complete")
             }

@@ -8,7 +8,10 @@ import com.picpocket.app.util.MainCoroutineRule
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert
@@ -50,6 +53,7 @@ class SyncSmokeTest {
         every { driveAuthManager.authState } returns MutableStateFlow(DriveAuthState.Connected)
         every { driveConnectivityChecker.isNetworkAvailable() } returns true
         every { syncSettings.syncEnabled } returns true
+        every { syncSettings.lastSyncedAt = any() } returns Unit
         every { localDriveIndex.getLocalDeviceId() } returns "device-1"
         every { localDriveIndex.getRootFolderId() } returns ""
         every { localDriveIndex.getRootTreeUri() } returns ""
@@ -90,6 +94,7 @@ class SyncSmokeTest {
             syncMutex,
             mockk<LocalRetentionManager>(relaxed = true),
             contentPolicy,
+            CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
             context,
         )
     }

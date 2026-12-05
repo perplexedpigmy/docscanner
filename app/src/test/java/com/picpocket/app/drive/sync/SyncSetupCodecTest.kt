@@ -89,6 +89,20 @@ class SyncSetupCodecTest {
     }
 
     @Test
+    fun `tree uri with a slash in the document id round-trips`() {
+        val locator = FolderLocator(
+            authority = "org.nextcloud.documents",
+            documentId = "e7ad2a2c29786c42923be2a432f94cac/11",
+            displayName = "PicPocketTest",
+        )
+
+        val parsed = FolderLocator.fromTreeUri(locator.treeUri().toString(), "PicPocketTest")
+
+        assertEquals(locator.authority, parsed?.authority)
+        assertEquals(locator.documentId, parsed?.documentId)
+    }
+
+    @Test
     fun `non tree uris are rejected`() {
         assertNull(FolderLocator.fromTreeUri("", "x"))
         assertNull(FolderLocator.fromTreeUri("content://com.example.documents/document/primary%3APictures", "x"))

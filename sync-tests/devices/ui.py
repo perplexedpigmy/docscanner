@@ -243,11 +243,13 @@ class UiDevice:
         self.open_settings()
         self.d(text="Sync").click()
         time.sleep(1)
-        connect_btn = self.d(text="Select Folder")
+        connect_btn = self.d(text="Configure manually")
         if not connect_btn.wait(timeout=5.0):
-            logger.info("Drive sync already configured on %s", self.serial)
-            self.d.press("back")
-            return
+            connect_btn = self.d(text="Select Folder")
+            if not connect_btn.wait(timeout=2.0):
+                logger.info("Drive sync already configured on %s", self.serial)
+                self.d.press("back")
+                return
         connect_btn.click()
         time.sleep(2)
         self._select_nextcloud_root(timeout)
@@ -256,7 +258,10 @@ class UiDevice:
             allow_btn.click()
             time.sleep(2)
         toggle_elem = self.d(description="Toggle sync")
-        if toggle_elem.wait(timeout=5.0):
+        off_hint = self.d(text="Enable sync to start syncing")
+        if toggle_elem.wait(timeout=5.0) and off_hint.exists:
+            # Current builds enable sync as soon as the folder is picked;
+            # only click when the app is still showing the OFF hint.
             toggle_elem.click()
             time.sleep(2)
         self._go_home(timeout=10.0)

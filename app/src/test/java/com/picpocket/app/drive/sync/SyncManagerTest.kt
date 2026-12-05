@@ -58,6 +58,7 @@ class SyncManagerTest {
     private val context = mockk<Context>()
     private val syncMutex = mockk<SyncMutex>()
     private val retentionManager = mockk<LocalRetentionManager>(relaxed = true)
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     private val contentPolicy = mockk<com.picpocket.app.data.store.DocumentContentPolicyStore>()
 
     private lateinit var syncManager: SyncManager
@@ -67,6 +68,7 @@ class SyncManagerTest {
         every { driveAuthManager.authState } returns MutableStateFlow(DriveAuthState.Connected)
         every { driveConnectivityChecker.isNetworkAvailable() } returns true
         every { syncSettings.syncEnabled } returns true
+        every { syncSettings.lastSyncedAt = any() } returns Unit
         every { localDriveIndex.getLocalDeviceId() } returns "device-1"
         every { localDriveIndex.getRootFolderId() } returns ""
         every { localDriveIndex.getRootTreeUri() } returns ""
@@ -111,6 +113,7 @@ class SyncManagerTest {
             syncMutex,
             retentionManager,
             contentPolicy,
+            appScope,
             context,
         )
     }

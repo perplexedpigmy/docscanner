@@ -11,6 +11,7 @@ import com.picpocket.app.ui.screens.home.HomeScreen
 import com.picpocket.app.ui.screens.scanner.ScannerScreen
 import com.picpocket.app.ui.screens.donate.DonateScreen
 import com.picpocket.app.ui.screens.deleted.DeletedDocumentsScreen
+import com.picpocket.app.ui.screens.pairing.SetupMode
 import com.picpocket.app.ui.screens.pairing.SyncSetupScreen
 import com.picpocket.app.ui.screens.settings.SettingsScreen
 import com.picpocket.app.ui.screens.settings.TracingScreen
@@ -32,7 +33,9 @@ object Routes {
     const val WORKFLOWS = "workflows?workflowId={workflowId}"
     const val TRACING = "tracing"
     const val DELETED = "deleted"
-    const val PAIRING = "pairing"
+    const val PAIRING = "pairing?mode={mode}"
+
+    fun pairing(mode: String) = "pairing?mode=$mode"
 
     fun documentDetail(documentId: String) = "document/$documentId"
     fun pageViewer(documentId: String, pageIndex: Int, redact: Boolean = false) =
@@ -132,7 +135,8 @@ fun PicPocketNavGraph(navController: NavHostController) {
         composable(Routes.SYNC) {
             SyncScreen(
                 onNavigateBack = { navController.popBackStack() },
-                onSyncSetupClick = { navController.navigate(Routes.PAIRING) },
+                onJoinSetupClick = { navController.navigate(Routes.pairing("join")) },
+                onShareSetupClick = { navController.navigate(Routes.pairing("share")) },
             )
         }
         composable(Routes.DELETED) {
@@ -140,9 +144,22 @@ fun PicPocketNavGraph(navController: NavHostController) {
                 onNavigateBack = { navController.popBackStack() },
             )
         }
-        composable(Routes.PAIRING) {
+        composable(
+            route = Routes.PAIRING,
+            arguments = listOf(
+                navArgument("mode") {
+                    type = NavType.StringType
+                    defaultValue = "join"
+                },
+            ),
+        ) { backStackEntry ->
+            val mode = when (backStackEntry.arguments?.getString("mode")) {
+                "share" -> SetupMode.SHARE
+                else -> SetupMode.JOIN
+            }
             SyncSetupScreen(
                 onNavigateBack = { navController.popBackStack() },
+                mode = mode,
             )
         }
         composable(Routes.DONATE) {

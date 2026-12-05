@@ -17,6 +17,7 @@ import com.picpocket.app.drive.sync.FolderLocator
 import com.picpocket.app.drive.sync.SyncSetupCodec
 import com.picpocket.app.drive.sync.SyncSetupPayload
 import com.picpocket.app.ui.screens.pairing.SetupCodeCard
+import com.picpocket.app.ui.screens.pairing.SetupMode
 import com.picpocket.app.ui.screens.pairing.SyncSetupContent
 import com.picpocket.app.ui.screens.pairing.SyncSetupUiState
 import org.junit.Assert.assertEquals
@@ -60,6 +61,7 @@ class SyncSetupScreenTest {
                         shareCode = code,
                         passphraseIncluded = true,
                     ),
+                    mode = SetupMode.SHARE,
                     onNavigateBack = {},
                     onPasteChange = {},
                     onApplyPasted = {},
@@ -71,7 +73,28 @@ class SyncSetupScreenTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("share_setup").assertIsDisplayed()
+    }
+
+    @Test
+    fun joinModeOffersScanAndPaste() {
+        composeRule.setContent {
+            MaterialTheme {
+                SyncSetupContent(
+                    state = SyncSetupUiState(),
+                    mode = SetupMode.JOIN,
+                    onNavigateBack = {},
+                    onPasteChange = {},
+                    onApplyPasted = {},
+                    onCodeScanned = {},
+                    onUnpair = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
         composeRule.onNodeWithTag("scan_setup").assertIsDisplayed()
+        composeRule.onNodeWithTag("pasted_code").assertIsDisplayed()
+        composeRule.onNodeWithTag("apply_code").assertIsDisplayed()
     }
 
     @Test
@@ -80,6 +103,7 @@ class SyncSetupScreenTest {
             MaterialTheme {
                 SyncSetupContent(
                     state = SyncSetupUiState(shareCode = null),
+                    mode = SetupMode.SHARE,
                     onNavigateBack = {},
                     onPasteChange = {},
                     onApplyPasted = {},
@@ -101,6 +125,7 @@ class SyncSetupScreenTest {
             MaterialTheme {
                 SyncSetupContent(
                     state = state,
+                    mode = SetupMode.JOIN,
                     onNavigateBack = {},
                     onPasteChange = { state = state.copy(pastedCode = it) },
                     onApplyPasted = { applied = true },

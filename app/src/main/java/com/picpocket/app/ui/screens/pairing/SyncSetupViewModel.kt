@@ -1,12 +1,11 @@
 package com.picpocket.app.ui.screens.pairing
 
 import android.app.Application
-import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
+import com.picpocket.app.domain.storage.FolderAccess
 import com.picpocket.app.drive.EncryptionManager
 import com.picpocket.app.drive.PassphraseStore
 import com.picpocket.app.drive.sync.DeviceInfo
@@ -21,8 +20,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+enum class SetupPhase {
+    IDLE,
+    CONFIRMING_FOLDER,
+    STARTING_SYNC,
+    DONE,
+}
 
 data class SyncSetupUiState(
     val localDeviceId: String = "",
@@ -35,6 +40,8 @@ data class SyncSetupUiState(
     val pendingSetup: SyncSetupPayload? = null,
     val pastedCode: String = "",
     val message: String? = null,
+    val phase: SetupPhase = SetupPhase.IDLE,
+    val setupComplete: Boolean = false,
 )
 
 @HiltViewModel
@@ -45,6 +52,7 @@ class SyncSetupViewModel @Inject constructor(
     private val passphraseStore: PassphraseStore,
     private val syncManager: SyncManager,
     private val syncSettings: SyncSettings,
+    private val folderAccess: FolderAccess,
 ) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(SyncSetupUiState())
@@ -93,34 +101,106 @@ class SyncSetupViewModel @Inject constructor(
             return
         }
         SyncSetupCodec.decode(code).fold(
-            onSuccess = { payload -> _uiState.update { it.copy(pendingSetup = payload, message = null) } },
-            onFailure = { error -> _uiState.update { it.copy(message = error.message ?: "Invalid setup code") } },
+            onSuccess = { payload ->
+                _uiState.update {
+                    it.copy(
+                        pendingSetup = payload,
+                        message = null,
+                        phase = SetupPhase.CONFIRMING_FOLDER,
+                        setupComplete = false,
+                    )
+                }
+            },
+            onFailure = { error ->
+                _uiState.update { it.copy(message = error.message ?: "Invalid setup code") }
+            },
         )
     }
 
-    fun cancelPendingSetup() = _uiState.update { it.copy(pendingSetup = null) }
+    fun cancelPendingSetup() = _uiState.update {
+        it.copy(pendingSetup = null, phase = SetupPhase.IDLE)
+    }
 
     /** Applies the user-confirmed SAF folder for the pending setup. */
     fun applyFolder(uri: Uri?) {
         val payload = _uiState.value.pendingSetup ?: return
         if (uri == null) {
-            _uiState.update { it.copy(pendingSetup = null, message = "Folder selection cancelled") }
+            _uiState.update {
+                it.copy(
+                    pendingSetup = null,
+                    phase = SetupPhase.IDLE,
+                    message = "Folder selection cancelled",
+                )
+            }
             return
         }
+
         val app = getApplication<Application>()
-        runCatching {
-            app.contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-            )
+        val pickedName = DocumentFile.fromTreeUri(app, uri)?.name
+        val name = pickedName ?: payload.folder.displayName.ifBlank { "Folder" }
+        val picked = FolderLocator.fromTreeUri(uri.toString(), name)
+        if (picked == null) {
+            _uiState.update {
+                it.copy(
+                    pendingSetup = null,
+                    phase = SetupPhase.IDLE,
+                    message = "Could not read the selected folder. Pick it again.",
+                )
+            }
+            return
         }
-        val name = DocumentFile.fromTreeUri(app, uri)?.name
-            ?: payload.folder.displayName.ifBlank { "Folder" }
+        if (picked.authority != payload.folder.authority) {
+            _uiState.update {
+                it.copy(
+                    pendingSetup = null,
+                    phase = SetupPhase.IDLE,
+                    message = "That folder is not from the same storage provider as the setup code.",
+                )
+            }
+            return
+        }
+        val expectedName = payload.folder.displayName.trim()
+        if (!pickedName.isNullOrBlank() &&
+            expectedName.isNotBlank() &&
+            // "Folder" is the sharing device's fallback when it could not
+            // resolve the provider's display name; don't reject on it.
+            !expectedName.equals("Folder", ignoreCase = true) &&
+            !pickedName.trim().equals(expectedName, ignoreCase = true)
+        ) {
+            _uiState.update {
+                it.copy(
+                    pendingSetup = null,
+                    phase = SetupPhase.IDLE,
+                    message = "That folder name does not match the setup code.",
+                )
+            }
+            return
+        }
+        if (!folderAccess.isRemote(uri)) {
+            _uiState.update {
+                it.copy(
+                    pendingSetup = null,
+                    phase = SetupPhase.IDLE,
+                    message = "The setup code points to a device-local folder. Use a cloud folder or configure manually.",
+                )
+            }
+            return
+        }
+        if (!folderAccess.takePersistable(uri)) {
+            _uiState.update {
+                it.copy(
+                    pendingSetup = null,
+                    phase = SetupPhase.IDLE,
+                    message = "Could not get persistent access to that folder. Pick it again.",
+                )
+            }
+            return
+        }
+
+        _uiState.update { it.copy(phase = SetupPhase.STARTING_SYNC) }
         localDriveIndex.setRootTreeUri(uri.toString())
         localDriveIndex.setRootFolderName(name)
-        localDriveIndex.setRootFolderId(
-            FolderLocator.fromTreeUri(uri.toString(), name)?.documentId ?: payload.folder.documentId,
-        )
+        localDriveIndex.setRootFolderId(picked.documentId)
         if (payload.deviceId.isNotBlank() && localDriveIndex.getDevices()[payload.deviceId] == null) {
             val now = System.currentTimeMillis()
             localDriveIndex.setDevice(payload.deviceId, DeviceInfo(payload.deviceName, now, now))
@@ -128,11 +208,24 @@ class SyncSetupViewModel @Inject constructor(
         if (!payload.passphrase.isNullOrBlank()) {
             encryptionManager.setPassphrase(payload.passphrase)
             passphraseStore.savePassphrase(payload.passphrase)
-            localDriveIndex.passphraseCount = payload.passphraseCount
+        } else {
+            // Joining an unencrypted setup adopts it as-is. A passphrase left
+            // over from a previous setup would keep encrypting uploads.
+            encryptionManager.clearPassphrase()
+            passphraseStore.clearPassphrase()
         }
+        localDriveIndex.passphraseCount = payload.passphraseCount
         syncSettings.syncEnabled = true
-        _uiState.update { it.copy(pendingSetup = null, pastedCode = "", message = "Sync setup applied") }
-        viewModelScope.launch { syncManager.performSync() }
+        _uiState.update {
+            it.copy(
+                pendingSetup = null,
+                pastedCode = "",
+                message = null,
+                phase = SetupPhase.DONE,
+                setupComplete = true,
+            )
+        }
+        syncManager.startSync()
         refresh()
     }
 

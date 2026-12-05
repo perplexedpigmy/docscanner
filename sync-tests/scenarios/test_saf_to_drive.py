@@ -182,16 +182,15 @@ class TestSafToDrive:
         emu_a.open_settings()
         emu_a.d(text="Sync").click()
         time.sleep(1)
-        # If sync is already configured (Select Folder button missing), go back
-        connect_btn = emu_a.d(text="Select Folder")
+        # If sync is already configured, the setup buttons are absent.
+        connect_btn = emu_a.d(text="Configure manually")
         if not connect_btn.wait(timeout=5.0):
-            logger.info("Sync already configured on %s — skipping folder selection", emu_a.serial)
-            emu_a.d.press("back")
-            self._assert_nextcloud_root(emu_a)
-            return
-        time.sleep(1)
-        connect_btn = emu_a.d(text="Select Folder")
-        assert connect_btn.wait(timeout=10), "Select Folder button not found"
+            connect_btn = emu_a.d(text="Select Folder")
+            if not connect_btn.wait(timeout=2.0):
+                logger.info("Sync already configured on %s — skipping folder selection", emu_a.serial)
+                emu_a.d.press("back")
+                self._assert_nextcloud_root(emu_a)
+                return
         connect_btn.click()
         time.sleep(3)
 
